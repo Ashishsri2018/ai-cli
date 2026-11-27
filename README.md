@@ -15,11 +15,14 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 - **Bare flag inspection**: `ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -q`.
 - **Token usage** (`-u`): prompt/completion/cached/total counts in single queries and REPL (`/usage [on|off]`).
 - **Quota & balance** (`-q`, `--balance`): live DeepSeek balance, OpenRouter credits, key verification for Gemini/OpenAI/Anthropic/Groq, `ai -q all`.
-- **REPL extras**: `/models`, `/model`, `/provider`, `/system`, `/file`, `/usage`, `/quota`, `/save`, `/load`, `/history`, `/clear`, `/help`.
-- **Named sessions**: `ai --session work` resumes automatically; sessions are stored encrypted in `~/.config/ai/sessions/`.
-- **File input**: `--file path` or `/file path` attaches a size-limited text file to a prompt.
+- **REPL extras**: `/models`, `/model`, `/provider`, `/system`, `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`.
+- **Named sessions**: `ai --session work` resumes automatically; sessions are stored `0600` in `~/.config/ai/sessions/`. History is bounded (default 50 messages) to keep long chats fast.
+- **File & image input**: `--file`/`/file` attaches a size-limited text file; `--image`/`/image` attaches PNG/JPEG/GIF/WebP images (repeatable) with inline base64 for Gemini, OpenAI and Anthropic.
+- **JSON & scripting**: `--json` emits raw JSON (non-streaming) or a `{text, usage}` object (streaming); `--out file` writes responses to disk; `--dry-run` prints the fully redacted request without sending it.
+- **Health check**: `ai --doctor` validates config, permissions, provider, key and model locally.
+- **Efficiency**: decrypted API keys are cached per process (no repeated KDF), SSE buffers are consumed in a single pass, and curl handles are reused.
 - **Shell completions**: `ai --completion bash|zsh|fish`.
-- **Script-friendly**: `--raw`, `--no-stream`, `--timeout`, correct non-zero exit codes on failures.
+- **Script-friendly**: `--raw`, `--no-stream`, `--timeout`, `--max-tokens`, friendly HTTP hints, correct non-zero exit codes on failures.
 
 ---
 
@@ -55,8 +58,19 @@ git diff | ai "Write a commit message"
 # Attach a file explicitly (max 256 KiB, text only)
 ai --file notes.txt "Summarize this"
 
-# Usage stats, no streaming, fixed timeout
-ai -u --no-stream --timeout 30 "Explain gravity"
+# Usage stats, no streaming, fixed timeout and token cap
+ai -u --no-stream --timeout 30 --max-tokens 500 "Explain gravity"
+
+# Attach an image (vision models); repeat --image for multiple images
+ai --image photo.png "Describe this photo"
+
+# Script-friendly JSON, save to a file, or inspect the request first
+ai --json --no-stream "Answer with JSON" 
+ai --out answer.txt "Explain gravity"
+ai --dry-run -m gpt-4o "test prompt"
+
+# Check local configuration health
+ai --doctor
 
 # Interactive chat with a resumable session
 ai --session work
@@ -86,6 +100,8 @@ ai --set model gemini-flash-lite-latest google
 ai --set provider google
 ai --set system "Be concise and clear."
 ai --set temp 0.5
+ai --set max-tokens 2048
+ai --set max-history 40
 ai --set endpoint "http://localhost:11434/v1" ollama
 
 ai --list                  # keys are never printed
@@ -121,6 +137,12 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 | `--chat` | `-c` | Force interactive chat |
 | `--no-stream` | | Disable streaming |
 | `--file <path>` | | Attach a text file |
+| `--image <path>` | | Attach an image (repeatable) |
+| `--max-tokens <n>` | | Override output token cap |
+| `--json` | | Emit JSON output |
+| `--dry-run` | | Print request without sending it |
+| `--out <file>` | | Write response to a file |
+| `--doctor` | | Local configuration health check |
 | `--session <name>` | | Resume/named chat session |
 | `--timeout <sec>` | | Request timeout override |
 | `--completion <shell>` | | Print completion script |
@@ -135,10 +157,10 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 ## Testing
 
 ```bash
-make test        # 59 unit tests
+make test        # 67 unit tests
 ```
 
-Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling, session persistence, provider payload/usage/SSE decoding, key-in-header enforcement, redaction, and `-q all` decryption.
+Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, and `-q all` decryption.
 
 ---
 

@@ -31,9 +31,19 @@ std::string GoogleGeminiProvider::build_request_body(const ChatSession& session,
         Json turn = Json::object();
         turn["role"] = (msg.role == Role::Assistant) ? "model" : "user";
         Json parts = Json::array();
-        Json part = Json::object();
-        part["text"] = msg.content;
-        parts.push_back(part);
+        if (!msg.content.empty()) {
+            Json part = Json::object();
+            part["text"] = msg.content;
+            parts.push_back(part);
+        }
+        for (const auto& attachment : msg.attachments) {
+            Json image = Json::object();
+            image["mime_type"] = attachment.mime_type;
+            image["data"] = attachment.base64_data;
+            Json part = Json::object();
+            part["inline_data"] = image;
+            parts.push_back(part);
+        }
         turn["parts"] = parts;
         contents.push_back(turn);
     }
@@ -95,12 +105,11 @@ UsageInfo GoogleGeminiProvider::extract_usage(const std::string& response_json) 
 void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer,
                                                 StreamCallback callback, UsageCallback usage_callback) {
     line_buffer += raw_chunk;
-    std::string line;
-    while (utils::next_sse_line(line_buffer, line)) {
-        line = utils::trim(line);
-        if (line.empty() || !utils::starts_with(line, "data:")) continue;
+    utils::consume_sse_lines(line_buffer, [&](const std::string& raw_line) {
+        std::string line = utils::trim(raw_line);
+        if (line.empty() || !utils::starts_with(line, "data:")) return;
         std::string data = utils::trim(line.substr(5));
-        if (data.empty() || data == "[DONE]") continue;
+        if (data.empty() || data == "[DONE]") return;
 
         std::string text = extract_response_text(data);
         if (!text.empty() && callback) callback(text);
@@ -109,7 +118,7 @@ void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, st
             UsageInfo usage = extract_usage(data);
             if (usage.has_usage) usage_callback(usage);
         }
-    }
+    });
 }
 
 std::vector<std::string> GoogleGeminiProvider::list_models(IHttpClient& client, const std::string& api_key) {

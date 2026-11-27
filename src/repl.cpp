@@ -2,10 +2,27 @@
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include <iostream>
+#include <csignal>
+#include <filesystem>
+#include <cstdlib>
+#include <cerrno>
 
 namespace ai {
 
 namespace {
+
+volatile std::sig_atomic_t g_interrupted = 0;
+void on_sigint(int) { g_interrupted = 1; }
+
+bool parse_limit(const std::string& text, int& out) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long value = std::strtol(text.c_str(), &end, 10);
+    if (end != text.c_str() + text.size() || errno == ERANGE || value < 1 || value > 10000) return false;
+    out = static_cast<int>(value);
+    return true;
+}
 
 std::string command_token(const std::string& cmd) {
     auto parts = utils::split(cmd, ' ');
@@ -38,6 +55,7 @@ ReplSession::ReplSession(ConfigManager& config_mgr, IHttpClient& http_client,
     : config_mgr_(config_mgr), http_client_(http_client), options_(std::move(options)),
       session_name_(std::move(session_name)), timeout_sec_(timeout_sec) {
     if (!options_.system_prompt.empty()) session_.set_system_prompt(options_.system_prompt);
+    if (options_.max_tokens <= 0) options_.max_tokens = config_mgr_.get_max_tokens();
 }
 
 std::string ReplSession::session_path() const {
@@ -142,6 +160,69 @@ bool ReplSession::handle_command(const std::string& input) {
             pending_file_ = attachment;
             term::print_success("File will be attached to your next message.");
         }
+    } else if (token == "/image") {
+        Attachment image;
+        std::string error;
+        if (arg.empty()) {
+            term::print_error("Usage: /image <path.png|jpg|gif|webp>");
+        } else if (utils::load_image_attachment(arg, image, error)) {
+            pending_images_.push_back(std::move(image));
+            term::print_success("Image will be attached to your next message.");
+        } else {
+            term::print_error(error);
+        }
+    } else if (token == "/json") {
+        std::string sub = utils::to_lower(arg);
+        if (sub == "on" || sub == "true" || sub == "1") {
+            options_.json_output = true;
+            term::print_success("JSON output enabled.");
+        } else if (sub == "off" || sub == "false" || sub == "0") {
+            options_.json_output = false;
+            term::print_success("JSON output disabled.");
+        } else {
+            options_.json_output = true;
+            term::print_success("JSON output enabled.");
+        }
+    } else if (token == "/max-history") {
+        int limit = 0;
+        if (arg.empty() || !parse_limit(arg, limit)) {
+            term::print_error("Usage: /max-history <messages>");
+        } else {
+            config_mgr_.set_max_history(limit);
+            session_.trim(static_cast<size_t>(limit));
+            term::print_success("History limit set to " + std::to_string(limit) + " messages.");
+        }
+    } else if (token == "/sessions") {
+        std::error_code ec;
+        std::vector<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(utils::get_sessions_dir(), ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".json") {
+                names.push_back(entry.path().stem().string());
+            }
+        }
+        std::sort(names.begin(), names.end());
+        if (names.empty()) term::print_info("No saved sessions yet.");
+        for (const auto& name : names) {
+            std::cout << "  " << (name == session_name_ ? "* " : "- ") << name << "\n";
+        }
+    } else if (token == "/rename") {
+        if (arg.empty()) {
+            term::print_error("Usage: /rename <name>");
+        } else if (save_session(arg)) {
+            term::print_success("Session saved as '" + arg + "'.");
+        }
+    } else if (token == "/delete") {
+        if (arg.empty()) {
+            term::print_error("Usage: /delete <name>");
+        } else {
+            std::error_code ec;
+            std::string path = utils::get_session_path(arg);
+            if (std::filesystem::remove(path, ec) && !ec) {
+                term::print_success("Deleted session '" + arg + "'.");
+            } else {
+                term::print_error("No saved session named '" + arg + "'.");
+            }
+        }
     } else if (token == "/usage") {
         std::string sub = utils::to_lower(arg);
         if (sub.empty()) {
@@ -179,7 +260,9 @@ bool ReplSession::handle_command(const std::string& input) {
         term::print_info("Total messages in history: " + std::to_string(session_.size()));
     } else if (token == "/help") {
         std::cout << "Commands: /help, /clear, /models, /model <name>, /provider <name>, /system <prompt>, "
-                     "/file <path>, /usage [on|off], /quota, /save [name], /load [name], /history, quit\n";
+                     "/file <path>, /image <path>, /json [on|off], /usage [on|off], /quota, "
+                     "/save [name], /load [name], /sessions, /rename <name>, /delete <name>, "
+                     "/max-history <n>, /history, quit\n";
     } else {
         term::print_error("Unknown command '" + token + "'. Type /help for available commands.");
     }
@@ -200,9 +283,11 @@ void ReplSession::send_turn(const std::string& user_input) {
 
     std::string message = user_input + pending_file_;
     pending_file_.clear();
+    std::vector<Attachment> images = std::move(pending_images_);
+    pending_images_.clear();
 
     ChatSession working = session_;
-    working.add_user_message(message);
+    working.add_user_message(message, images);
 
     std::string url = provider_->get_endpoint(options_.model, api_key, options_.stream);
     auto headers = provider_->get_headers(api_key);
@@ -216,9 +301,11 @@ void ReplSession::send_turn(const std::string& user_input) {
         provider_->reset_stream_state();
         auto on_chunk = [&](const std::string& raw) {
             provider_->process_stream_chunk(raw, sse_buffer, [&](const std::string& token) {
-                std::cout << token;
-                std::cout.flush();
                 assistant_reply += token;
+                if (!options_.json_output) {
+                    std::cout << token;
+                    std::cout.flush();
+                }
             }, [&](const UsageInfo& u) {
                 turn_usage = u;
             });
@@ -226,25 +313,45 @@ void ReplSession::send_turn(const std::string& user_input) {
         HttpResponse resp = timeout_sec_ > 0 ? http_client_.post_stream(url, headers, body, on_chunk, timeout_sec_)
                                              : http_client_.post_stream(url, headers, body, on_chunk);
         if (resp.success) on_chunk("\n");
-        std::cout << "\n\n";
         if (!resp.success) {
-            term::print_error("Request failed: " + (!resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body)));
+            std::string reason = !resp.error.empty() ? resp.error
+                                                     : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
+            term::print_error("Request failed: " + utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code));
             return;
+        }
+        if (options_.json_output) {
+            Json result = Json::object();
+            result["text"] = assistant_reply;
+            if (turn_usage.has_usage) {
+                Json usage = Json::object();
+                usage["prompt_tokens"] = turn_usage.prompt_tokens;
+                usage["completion_tokens"] = turn_usage.completion_tokens;
+                usage["total_tokens"] = turn_usage.total_tokens;
+                usage["cached_tokens"] = turn_usage.cached_tokens;
+                result["usage"] = usage;
+            }
+            std::cout << result.dump() << "\n\n";
+        } else {
+            std::cout << "\n\n";
         }
     } else {
         HttpResponse resp = timeout_sec_ > 0 ? http_client_.post(url, headers, body, timeout_sec_)
                                              : http_client_.post(url, headers, body);
         if (!resp.success) {
-            term::print_error("Request failed: " + (!resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body)));
+            std::string reason = !resp.error.empty() ? resp.error
+                                                     : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
+            term::print_error("Request failed: " + utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code));
             return;
         }
         assistant_reply = provider_->extract_response_text(resp.body);
-        std::cout << assistant_reply << "\n\n";
         turn_usage = provider_->extract_usage(resp.body);
+        if (options_.json_output) std::cout << resp.body << "\n\n";
+        else std::cout << assistant_reply << "\n\n";
     }
 
     session_ = std::move(working);
     if (!assistant_reply.empty()) session_.add_assistant_message(assistant_reply);
+    session_.trim(static_cast<size_t>(config_mgr_.get_max_history()));
 
     if (turn_usage.has_usage) {
         last_turn_usage_ = turn_usage;
@@ -261,6 +368,8 @@ void ReplSession::send_turn(const std::string& user_input) {
 }
 
 void ReplSession::run() {
+    g_interrupted = 0;
+    std::signal(SIGINT, on_sigint);
     if (!check_and_update_provider()) return;
     if (!session_name_.empty()) {
         std::string existing;
@@ -279,11 +388,10 @@ void ReplSession::run() {
     std::string input;
     std::string pending;
     while (true) {
+        if (g_interrupted) { std::cout << "\n"; break; }
         std::cout << term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan);
-        if (!std::getline(std::cin, input)) {
-            if (!pending.empty()) break;
-            break;
-        }
+        if (!std::getline(std::cin, input)) break;
+        if (g_interrupted) { std::cout << "\n"; break; }
         input = utils::trim(input);
         if (!input.empty() && input.back() == '\\') {
             pending += input.substr(0, input.size() - 1) + "\n";

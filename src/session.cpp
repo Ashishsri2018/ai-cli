@@ -16,18 +16,22 @@ const std::string& ChatSession::get_system_prompt() const {
 }
 
 void ChatSession::add_user_message(const std::string& content) {
-    messages_.push_back({Role::User, content});
+    messages_.push_back({Role::User, content, {}});
+}
+
+void ChatSession::add_user_message(const std::string& content, const std::vector<Attachment>& attachments) {
+    messages_.push_back({Role::User, content, attachments});
 }
 
 void ChatSession::add_assistant_message(const std::string& content) {
-    messages_.push_back({Role::Assistant, content});
+    messages_.push_back({Role::Assistant, content, {}});
 }
 
 void ChatSession::add_message(Role role, const std::string& content) {
     if (role == Role::System) {
         system_prompt_ = content;
     } else {
-        messages_.push_back({role, content});
+        messages_.push_back({role, content, {}});
     }
 }
 
@@ -39,6 +43,12 @@ void ChatSession::set_messages(const std::vector<ChatMessage>& messages) {
     messages_ = messages;
 }
 
+void ChatSession::trim(size_t max_messages) {
+    while (messages_.size() > max_messages && messages_.size() >= 2) {
+        messages_.erase(messages_.begin(), messages_.begin() + 2);
+    }
+}
+
 std::string ChatSession::to_json() const {
     Json root = Json::object();
     root["version"] = 1;
@@ -48,6 +58,16 @@ std::string ChatSession::to_json() const {
         Json m = Json::object();
         m["role"] = role_to_string(msg.role);
         m["content"] = msg.content;
+        if (!msg.attachments.empty()) {
+            Json attachments = Json::array();
+            for (const auto& a : msg.attachments) {
+                Json item = Json::object();
+                item["mime_type"] = a.mime_type;
+                item["base64_data"] = a.base64_data;
+                attachments.push_back(item);
+            }
+            m["attachments"] = attachments;
+        }
         messages.push_back(m);
     }
     root["messages"] = messages;
@@ -76,7 +96,16 @@ ChatSession ChatSession::from_json(const std::string& json, std::string& error) 
             error = "invalid session file: bad message at index " + std::to_string(i);
             return session;
         }
-        parsed.push_back({string_to_role(role), content});
+        std::vector<Attachment> attachments;
+        const auto& arr = messages[i].get("attachments");
+        if (arr.is_array()) {
+            for (size_t j = 0; j < arr.size(); ++j) {
+                std::string mime = arr[j].get("mime_type").as_string("");
+                std::string data = arr[j].get("base64_data").as_string("");
+                if (!mime.empty() && !data.empty()) attachments.push_back({mime, data});
+            }
+        }
+        parsed.push_back({string_to_role(role), content, attachments});
     }
     session.set_messages(parsed);
     return session;

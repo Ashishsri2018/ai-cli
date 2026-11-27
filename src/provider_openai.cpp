@@ -46,7 +46,24 @@ std::string OpenAIProvider::build_request_body(const ChatSession& session, const
     for (const auto& msg : session.get_messages()) {
         Json m = Json::object();
         m["role"] = role_to_string(msg.role);
-        m["content"] = msg.content;
+        if (msg.attachments.empty()) {
+            m["content"] = msg.content;
+        } else {
+            Json content = Json::array();
+            Json text = Json::object();
+            text["type"] = "text";
+            text["text"] = msg.content;
+            content.push_back(text);
+            for (const auto& attachment : msg.attachments) {
+                Json image = Json::object();
+                image["url"] = "data:" + attachment.mime_type + ";base64," + attachment.base64_data;
+                Json part = Json::object();
+                part["type"] = "image_url";
+                part["image_url"] = image;
+                content.push_back(part);
+            }
+            m["content"] = content;
+        }
         messages.push_back(m);
     }
     root["messages"] = messages;
@@ -93,25 +110,20 @@ UsageInfo OpenAIProvider::extract_usage(const std::string& response_json) const 
 
 void OpenAIProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer, StreamCallback callback, UsageCallback usage_callback) {
     line_buffer += raw_chunk;
-    std::string line;
-    while (utils::next_sse_line(line_buffer, line)) {
-        line = utils::trim(line);
-        if (line.empty() || !utils::starts_with(line, "data:")) continue;
+    utils::consume_sse_lines(line_buffer, [&](const std::string& raw_line) {
+        std::string line = utils::trim(raw_line);
+        if (line.empty() || !utils::starts_with(line, "data:")) return;
         std::string data = utils::trim(line.substr(5));
-        if (data == "[DONE]") continue;
+        if (data.empty() || data == "[DONE]") return;
 
         std::string token = extract_response_text(data);
-        if (!token.empty() && callback) {
-            callback(token);
-        }
+        if (!token.empty() && callback) callback(token);
 
         if (usage_callback) {
             UsageInfo usage = extract_usage(data);
-            if (usage.has_usage) {
-                usage_callback(usage);
-            }
+            if (usage.has_usage) usage_callback(usage);
         }
-    }
+    });
 }
 
 std::vector<std::string> OpenAIProvider::list_models(IHttpClient& client, const std::string& api_key) {

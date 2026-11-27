@@ -46,7 +46,7 @@ void print_banner(const std::string& provider, const std::string& model) {
     std::cout << colorize("🤖 AI Terminal Assistant", Color::Cyan)
               << " (" << colorize("Provider: " + provider, Color::Dim)
               << " | " << colorize("Model: " + model, Color::Dim) << ")\n"
-              << colorize("Commands: /help, /clear, /models, /model <name>, /provider <name>, /system <prompt>, /usage [on|off], /quota, /history, /save, /load, quit.", Color::Dim)
+              << colorize("Commands: /help, /clear, /models, /model <name>, /provider <name>, /system <prompt>, /file, /image, /json, /usage, /quota, /save, /load, /sessions, quit.", Color::Dim)
               << "\n\n";
 }
 
@@ -123,6 +123,12 @@ void print_help() {
               << "  --no-stream              Disable token streaming\n"
               << "  --timeout <sec>          Override request timeout\n"
               << "  --file <path>            Attach a text file to the prompt\n"
+              << "  --image <path>           Attach an image (png/jpg/gif/webp, repeatable)\n"
+              << "  --max-tokens <n>         Override max output tokens\n"
+              << "  --json                   Emit raw/full JSON output\n"
+              << "  --dry-run                Print the request without sending it\n"
+              << "  --out <file>             Write the response to a file\n"
+              << "  --doctor                 Run local configuration health checks\n"
               << "  --session <name>         Save/load an interactive session by name\n\n"
               << colorize("ACCOUNT:", Color::Yellow) << "\n"
               << "  -q, --quota [provider]   Check quota/balance ('all' checks every provider)\n"
@@ -148,7 +154,8 @@ void print_version() {
 void print_completion(const std::string& shell) {
     const std::string flags = "-p --provider -m --model -s --system -t --temperature -u --usage "
                               "-q --quota --balance -c --chat --no-stream --raw --no-color "
-                              "--file --session --timeout --completion --set --del --list --help --version";
+                              "--file --image --out --session --timeout --max-tokens --json --dry-run --doctor "
+                              "--completion --set --del --list --help --version";
     if (shell == "bash") {
         std::cout << "_ai_completion() {\n"
                   << "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"

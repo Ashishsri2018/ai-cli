@@ -4,6 +4,8 @@
 #include "ai/utils.hpp"
 #include <iostream>
 #include <cmath>
+#include <sys/stat.h>
+#include <algorithm>
 
 namespace ai {
 
@@ -27,6 +29,18 @@ bool parse_temperature(const std::string& text, double& out) {
     }
 }
 
+bool parse_int_arg(const std::string& text, int& out, int min_value, int max_value) {
+    try {
+        size_t consumed = 0;
+        long value = std::stol(text, &consumed);
+        if (consumed != text.size() || value < min_value || value > max_value) return false;
+        out = static_cast<int>(value);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 void handle_list_config(const ConfigManager& cm) {
     const auto& cfg = cm.get_config();
     std::cout << term::colorize("=== AI CLI Configuration ===", term::Color::Bold) << "\n";
@@ -34,6 +48,8 @@ void handle_list_config(const ConfigManager& cm) {
     std::cout << "Default Provider : " << term::colorize(cfg.default_provider, term::Color::Cyan) << "\n";
     std::cout << "Default System Prompt: " << (cfg.system_prompt.empty() ? term::colorize("(none)", term::Color::Dim) : term::colorize("\"" + cfg.system_prompt + "\"", term::Color::Green)) << "\n";
     std::cout << "Default Temperature: " << term::colorize(std::to_string(cfg.temperature), term::Color::Cyan) << "\n";
+    std::cout << "Max Tokens      : " << term::colorize(std::to_string(cfg.max_tokens), term::Color::Cyan) << "\n";
+    std::cout << "Max History     : " << term::colorize(std::to_string(cfg.max_history), term::Color::Cyan) << "\n";
 
     std::cout << "\n" << term::colorize("Configured API Keys:", term::Color::Yellow) << "\n";
     if (cfg.api_keys.empty()) std::cout << "  (none)\n";
@@ -94,12 +110,30 @@ void handle_set_config(ConfigManager& cm, const CliArgs& args) {
         cm.set_temperature(value);
         if (!save_or_error(cm)) return;
         term::print_success("Updated default temperature to " + std::to_string(value));
+    } else if ((sub == "max-tokens" || sub == "max_tokens") && !args.config_args.empty()) {
+        int value = 0;
+        if (!parse_int_arg(args.config_args[0], value, 1, 1000000)) {
+            term::print_error("Invalid max-tokens. Use a number between 1 and 1000000.");
+            return;
+        }
+        cm.set_max_tokens(value);
+        if (!save_or_error(cm)) return;
+        term::print_success("Updated max tokens to " + std::to_string(value));
+    } else if ((sub == "max-history" || sub == "max_history") && !args.config_args.empty()) {
+        int value = 0;
+        if (!parse_int_arg(args.config_args[0], value, 1, 10000)) {
+            term::print_error("Invalid max-history. Use a number between 1 and 10000.");
+            return;
+        }
+        cm.set_max_history(value);
+        if (!save_or_error(cm)) return;
+        term::print_success("Updated history limit to " + std::to_string(value));
     } else if (sub == "endpoint" && args.config_args.size() >= 2) {
         cm.set_custom_endpoint(args.config_args[0], args.config_args[1]);
         if (!save_or_error(cm)) return;
         term::print_success("Updated custom endpoint for '" + args.config_args[0] + "'");
     } else {
-        term::print_error("Usage: ai --set api <key> <provider> | ai --set model <name> [provider] | ai --set provider <name> | ai --set system <prompt> | ai --set temp <val> | ai --set endpoint <url> <provider>");
+        term::print_error("Usage: ai --set api <key> <provider> | ai --set model <name> [provider] | ai --set provider <name> | ai --set system <prompt> | ai --set temp <val> | ai --set max-tokens <n> | ai --set max-history <n> | ai --set endpoint <url> <provider>");
     }
 }
 
@@ -149,6 +183,63 @@ void QueryRunner::handle_config_command(ConfigManager& cm, const CliArgs& args) 
         if (!save_or_error(cm)) return;
         term::print_success("Saved default temperature: " + std::to_string(args.temperature));
     }
+}
+
+bool QueryRunner::doctor(const ConfigManager& cm) {
+    bool healthy = true;
+    std::cout << term::colorize("=== AI CLI Health Check ===", term::Color::Bold) << "\n";
+
+    if (!cm.load_ok()) {
+        term::print_error("Configuration invalid: " + cm.load_error());
+        healthy = false;
+    } else {
+        term::print_success("Configuration parses cleanly.");
+    }
+
+    struct stat st{};
+    std::string path = utils::get_config_file_path();
+    if (::stat(path.c_str(), &st) != 0) {
+        term::print_error("No config file yet at " + path);
+        healthy = false;
+    } else if ((st.st_mode & 0777) != 0600) {
+        term::print_error("Config file permissions are " + std::to_string(st.st_mode & 0777) + " (expected 600): " + path);
+        healthy = false;
+    } else {
+        term::print_success("Config file permissions are 0600.");
+    }
+
+    std::string provider = ConfigManager::normalize_provider(cm.get_default_provider());
+    const auto providers = ProviderFactory::get_supported_providers();
+    if (std::find(providers.begin(), providers.end(), provider) == providers.end()) {
+        term::print_error("Unknown default provider: " + provider);
+        healthy = false;
+    } else {
+        term::print_success("Default provider is supported: " + provider);
+    }
+
+    if (provider == "ollama" || cm.get_api_key(provider)) {
+        term::print_success("API key available for " + provider + ".");
+    } else {
+        term::print_error("No API key for " + provider + ". Set one with: ai --set api <key> " + provider);
+        healthy = false;
+    }
+
+    std::string model = cm.get_default_model(provider);
+    if (model.empty() || model == "default") {
+        term::print_error("No default model configured for " + provider + ".");
+        healthy = false;
+    } else {
+        term::print_success("Default model: " + model);
+    }
+
+    int max_history = cm.get_max_history();
+    int max_tokens = cm.get_max_tokens();
+    term::print_info("Limits: max_tokens=" + std::to_string(max_tokens) +
+                     ", max_history=" + std::to_string(max_history));
+
+    if (healthy) term::print_success("All local checks passed.");
+    else term::print_error("Issues found; see above.");
+    return healthy;
 }
 
 } // namespace ai

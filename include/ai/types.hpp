@@ -34,9 +34,15 @@ inline Role string_to_role(const std::string& str) {
     return Role::User;
 }
 
+struct Attachment {
+    std::string mime_type;
+    std::string base64_data;
+};
+
 struct ChatMessage {
     Role role;
     std::string content;
+    std::vector<Attachment> attachments;
 };
 
 struct UsageInfo {
@@ -71,6 +77,7 @@ struct RequestOptions {
     bool stream{true};
     std::string base_url;
     bool show_usage{false};
+    bool json_output{false};
 };
 
 struct HttpResponse {

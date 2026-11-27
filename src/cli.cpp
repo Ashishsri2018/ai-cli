@@ -20,7 +20,8 @@ bool is_known_flag(const std::string& arg) {
         "-m", "--model", "--models", "--list-models", "-s", "--system", "-t",
         "--temperature", "-q", "--quota", "--balance", "-u", "--usage", "-c",
         "--chat", "--no-stream", "--raw", "--no-color", "--set", "--del",
-        "--file", "--session", "--timeout", "--completion", "--"
+        "--file", "--image", "--out", "--session", "--timeout", "--max-tokens",
+        "--json", "--dry-run", "--doctor", "--completion", "--"
     };
     return std::find(flags.begin(), flags.end(), arg) != flags.end();
 }
@@ -35,6 +36,19 @@ bool parse_number(const std::string& text, double& out, double min_value, double
         return false;
     }
     out = value;
+    return true;
+}
+
+bool parse_int(const std::string& text, int& out, int min_value, int max_value) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long value = std::strtol(text.c_str(), &end, 10);
+    if (end != text.c_str() + text.size() || errno == ERANGE ||
+        value < min_value || value > max_value) {
+        return false;
+    }
+    out = static_cast<int>(value);
     return true;
 }
 
@@ -151,7 +165,10 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
             if (has_value(argc, argv, i)) args.provider = argv[++i];
             continue;
         }
+        if (arg == "--doctor") { args.mode = CliMode::Doctor; continue; }
         if (arg == "-u" || arg == "--usage") { args.show_usage = true; continue; }
+        if (arg == "--json") { args.json_output = true; continue; }
+        if (arg == "--dry-run") { args.dry_run = true; continue; }
         if (arg == "-c" || arg == "--chat") { force_chat = true; continue; }
         if (arg == "--no-stream") { args.stream = false; continue; }
         if (arg == "--raw" || arg == "--no-color") { args.color = false; continue; }
@@ -162,6 +179,38 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
                 return args;
             }
             args.file_path = argv[++i];
+            continue;
+        }
+        if (arg == "--image") {
+            if (!has_value(argc, argv, i)) {
+                args.error_message = "--image requires a path.";
+                args.mode = CliMode::Error;
+                return args;
+            }
+            args.image_paths.push_back(argv[++i]);
+            continue;
+        }
+        if (arg == "--out") {
+            if (!has_value(argc, argv, i)) {
+                args.error_message = "--out requires a file path.";
+                args.mode = CliMode::Error;
+                return args;
+            }
+            args.output_path = argv[++i];
+            continue;
+        }
+        if (arg == "--max-tokens") {
+            if (!has_value(argc, argv, i)) {
+                args.error_message = "--max-tokens requires a number.";
+                args.mode = CliMode::Error;
+                return args;
+            }
+            std::string value = argv[++i];
+            if (!parse_int(value, args.max_tokens, 1, 1000000)) {
+                args.error_message = "Invalid max-tokens '" + value + "'. Use 1..1000000.";
+                args.mode = CliMode::Error;
+                return args;
+            }
             continue;
         }
         if (arg == "--session") {
@@ -221,7 +270,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
     if (list_models) { args.mode = CliMode::ListModels; return args; }
     if (show_system) { args.mode = CliMode::ShowSystemPrompt; return args; }
     if (show_temperature) { args.mode = CliMode::ShowTemperature; return args; }
-    if (args.mode == CliMode::CheckQuota) return args;
+    if (args.mode == CliMode::CheckQuota || args.mode == CliMode::Doctor) return args;
 
     if (!force_chat && args.session_name.empty()) read_stdin_if_piped(args);
 

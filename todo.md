@@ -15,8 +15,13 @@
 - [x] Regression test suite expanded to 59 tests (known crypto vectors, tamper detection, header enforcement, redaction, session persistence, CLI errors)
 - [x] Live verification with Gemini API (streaming, no-stream + usage, file input, quota, REPL sessions)
 
+## Second improvement pass (2026-11-27)
+- [x] Efficiency: decrypted-key cache, single-pass SSE consumption, bounded/trimmable chat history, curl handle reuse
+- [x] Features: `--image` (vision attachments for Gemini/OpenAI/Anthropic), `--json`, `--dry-run`, `--out`, `--max-tokens`, `--doctor`, session commands (`/sessions`, `/rename`, `/delete`, `/json`, `/max-history`)
+- [x] Usability: friendly HTTP error hints, redacted dry-run output, Ctrl-C handling in REPL, expanded completions/help
+- [x] Tests expanded to 67/67 passing; live-verified dry-run redaction, JSON, file output, image input, doctor and REPL commands
+
 ## Future ideas
 - [ ] Optional OS keyring backend (libsecret/Keychain/DPAPI) behind a build flag
-- [ ] Image attachments for vision models
 - [ ] Configurable temperature ceilings per provider
 - [ ] Prompt templates and variable substitution

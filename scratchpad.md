@@ -109,3 +109,9 @@ Remaining balance is computed as: `total_credits - total_usage`.
 - **Groq**: Auth check + `https://console.groq.com/settings/limits`
 - **Ollama**: Local model execution (no external quotas).
 
+## Image Attachment Formats (added 2026-11-27)
+- Gemini: `parts: [{"text": ...}, {"inline_data": {"mime_type": "image/png", "data": "<base64>"}}]`
+- OpenAI: `content: [{"type":"text","text":...}, {"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]`
+- Anthropic: `content: [{"type":"text","text":...}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}}]`
+- Limits: 8 MiB per image, PNG/JPEG/GIF/WebP only; `--dry-run` redacts `x-goog-api-key`, `x-api-key` and `Bearer` values.
+

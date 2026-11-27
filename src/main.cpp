@@ -21,6 +21,11 @@ int main(int argc, char* argv[]) {
         if (args.mode == CliMode::Version) { term::print_version(); return 0; }
         if (args.mode == CliMode::Completion) { term::print_completion(args.completion_shell); return 0; }
 
+        if (args.mode == CliMode::Doctor) {
+            ConfigManager check_cm;
+            return QueryRunner::doctor(check_cm) ? 0 : 1;
+        }
+
         ConfigManager cm;
         if (!cm.load_ok()) {
             term::print_error("Configuration is invalid (" + cm.load_error() + "). Fix or remove " +
@@ -56,8 +61,10 @@ int main(int argc, char* argv[]) {
             opt.model = args.model;
             opt.system_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
             opt.temperature = args.has_temperature ? args.temperature : cm.get_temperature();
+            opt.max_tokens = args.max_tokens > 0 ? args.max_tokens : cm.get_max_tokens();
             opt.stream = args.stream;
             opt.show_usage = args.show_usage;
+            opt.json_output = args.json_output;
             ReplSession repl(cm, http_client, opt, args.session_name, args.timeout_sec);
             repl.run();
             return 0;

@@ -1,4 +1,5 @@
 #include "ai/utils.hpp"
+#include "ai/crypto.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstdlib>
@@ -102,7 +103,7 @@ std::string redact_secrets(const std::string& text) {
             pos = start + 3;
         }
     }
-    for (const char* prefix : {"Bearer ", "x-api-key: "}) {
+    for (const char* prefix : {"Bearer ", "x-api-key: ", "x-goog-api-key: ", "api-key: ", "authorization: "}) {
         size_t pos = 0;
         while ((pos = result.find(prefix, pos)) != std::string::npos) {
             size_t start = pos + std::strlen(prefix);
@@ -126,8 +127,56 @@ bool next_sse_line(std::string& buffer, std::string& line) {
     return true;
 }
 
+void consume_sse_lines(std::string& buffer, const std::function<void(const std::string&)>& on_line) {
+    size_t cursor = 0;
+    while (cursor < buffer.size()) {
+        size_t end = cursor;
+        while (end < buffer.size() && buffer[end] != '\n' && buffer[end] != '\r') ++end;
+        if (end == buffer.size()) break;
+        on_line(std::string(buffer.data() + cursor, end - cursor));
+        cursor = end + 1;
+        if (buffer[end] == '\r' && cursor < buffer.size() && buffer[cursor] == '\n') ++cursor;
+    }
+    if (cursor > 0) buffer.erase(0, cursor);
+}
+
 bool looks_binary(const std::string& data) {
     return data.find('\0') != std::string::npos;
+}
+
+std::string http_error_hint(long status_code) {
+    switch (status_code) {
+        case 400: return " The request was rejected; check model name and parameters.";
+        case 401: return " Invalid API key; verify with: ai --set api <key> <provider>";
+        case 403: return " Access denied for this key or model.";
+        case 404: return " Model or endpoint not found; try: ai -m <provider>";
+        case 429: return " Rate limit reached; retry later or use a different model.";
+        case 500: return " Provider server error; retry shortly.";
+        case 503: return " Provider is overloaded; retry shortly or try another model.";
+        default: return "";
+    }
+}
+
+bool load_image_attachment(const std::string& path, Attachment& out, std::string& error) {
+    std::string lower = to_lower(path);
+    std::string mime;
+    if (ends_with(lower, ".png")) mime = "image/png";
+    else if (ends_with(lower, ".jpg") || ends_with(lower, ".jpeg")) mime = "image/jpeg";
+    else if (ends_with(lower, ".gif")) mime = "image/gif";
+    else if (ends_with(lower, ".webp")) mime = "image/webp";
+    else {
+        error = "Unsupported image type (use png, jpg, gif or webp): " + path;
+        return false;
+    }
+
+    std::string raw;
+    if (!read_file(path, raw, 8 * 1024 * 1024) || raw.empty()) {
+        error = "Cannot read image: " + path;
+        return false;
+    }
+    out.mime_type = mime;
+    out.base64_data = crypto::base64_encode(std::vector<uint8_t>(raw.begin(), raw.end()));
+    return true;
 }
 
 bool read_file(const std::string& path, std::string& out_content, size_t max_bytes) {

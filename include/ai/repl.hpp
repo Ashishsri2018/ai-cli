@@ -33,6 +33,7 @@ private:
     UsageInfo last_turn_usage_;
     std::string session_name_;
     std::string pending_file_;
+    std::vector<Attachment> pending_images_;
     int timeout_sec_{0};
 };
 

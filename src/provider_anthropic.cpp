@@ -38,7 +38,26 @@ std::string AnthropicProvider::build_request_body(const ChatSession& session, co
         if (msg.role == Role::System) continue;
         Json m = Json::object();
         m["role"] = (msg.role == Role::Assistant) ? "assistant" : "user";
-        m["content"] = msg.content;
+        if (msg.attachments.empty()) {
+            m["content"] = msg.content;
+        } else {
+            Json content = Json::array();
+            Json text = Json::object();
+            text["type"] = "text";
+            text["text"] = msg.content;
+            content.push_back(text);
+            for (const auto& attachment : msg.attachments) {
+                Json source = Json::object();
+                source["type"] = "base64";
+                source["media_type"] = attachment.mime_type;
+                source["data"] = attachment.base64_data;
+                Json image = Json::object();
+                image["type"] = "image";
+                image["source"] = source;
+                content.push_back(image);
+            }
+            m["content"] = content;
+        }
         messages.push_back(m);
     }
     root["messages"] = messages;
@@ -108,20 +127,19 @@ UsageInfo AnthropicProvider::extract_usage(const std::string& response_json) con
 void AnthropicProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer,
                                              StreamCallback callback, UsageCallback usage_callback) {
     line_buffer += raw_chunk;
-    std::string line;
-    while (utils::next_sse_line(line_buffer, line)) {
-        line = utils::trim(line);
-        if (line.empty() || !utils::starts_with(line, "data:")) continue;
+    utils::consume_sse_lines(line_buffer, [&](const std::string& raw_line) {
+        std::string line = utils::trim(raw_line);
+        if (line.empty() || !utils::starts_with(line, "data:")) return;
         std::string data = utils::trim(line.substr(5));
-        if (data.empty() || data == "[DONE]") continue;
+        if (data.empty() || data == "[DONE]") return;
 
         std::string token = extract_response_text(data);
         if (!token.empty() && callback) callback(token);
 
-        if (!usage_callback) continue;
+        if (!usage_callback) return;
         std::string err;
         Json root = Json::parse(data, err);
-        if (!err.empty() || !root.is_object()) continue;
+        if (!err.empty() || !root.is_object()) return;
         std::string type = root.get("type").as_string("");
         if (type == "message_start") {
             stream_usage_ = UsageInfo{};
@@ -143,7 +161,7 @@ void AnthropicProvider::process_stream_chunk(const std::string& raw_chunk, std::
         } else if (type == "message_stop" && stream_usage_.has_usage) {
             usage_callback(stream_usage_);
         }
-    }
+    });
 }
 
 std::vector<std::string> AnthropicProvider::list_models(IHttpClient& client, const std::string& api_key) {

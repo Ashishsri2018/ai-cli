@@ -14,6 +14,8 @@ struct Config {
     std::map<std::string, std::string> custom_endpoints;
     std::string system_prompt{""};
     double temperature{0.7};
+    int max_tokens{4096};
+    int max_history{50};
 };
 
 class ConfigManager {
@@ -43,6 +45,11 @@ public:
     void set_temperature(double temp);
     double get_temperature() const;
 
+    void set_max_tokens(int value);
+    int get_max_tokens() const;
+    void set_max_history(int value);
+    int get_max_history() const;
+
     const Config& get_config() const { return config_; }
     bool load_ok() const { return load_ok_; }
     const std::string& load_error() const { return load_error_; }
@@ -53,6 +60,7 @@ private:
     Config config_;
     bool load_ok_{true};
     std::string load_error_;
+    mutable std::map<std::string, std::string> decrypted_keys_;
     void init_defaults();
 };
 

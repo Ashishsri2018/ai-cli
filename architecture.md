@@ -29,15 +29,15 @@ GoogleGemini       OpenAI-compatible     Anthropic            ConfigManager
 | Module | Responsibility |
 | --- | --- |
 | `cli.*` | Strict flag parsing, `--` separator, validation, error messages, mode resolution |
-| `config.*` | `~/.config/ai/config.json`, 0600 writes, key encryption upgrade, env fallbacks |
+| `config.*` | `~/.config/ai/config.json`, 0600 writes, key encryption upgrade, env fallbacks, in-process decrypted-key cache, limits (`max_tokens`, `max_history`) |
 | `crypto.*` | SHA-256, HMAC-SHA256, PBKDF2, Base64, `enc:v2` authenticated encryption, v1 compatibility |
 | `json.*` | Strict RFC-8259 parser (surrogates, depth limit, full consumption) and serializer |
-| `utils.*` | Paths, redaction, SSE line splitting, bounded/atomic-ish secure file IO |
+| `utils.*` | Paths, redaction (headers + URL params), single-pass SSE line consumption, image loading/base64, HTTP hints, bounded secure file IO |
 | `http_client.*` | Curl handle reuse, TLS verification, no redirects, low-speed detection, SSE callback |
 | `provider*.hpp/cpp` | Provider payloads, response/SSE decoding, usage, model listing, quota |
-| `session.*` | Multi-turn message history with JSON persistence (`/save`, `/load`, `--session`) |
-| `repl.*` | Commands, multiline input, per-turn/session usage, file attachment, history rollback on errors |
-| `query_runner.*` | Single query, file/stdin attachment, exit status, config commands, quota/model commands |
+| `session.*` | Multi-turn message history with attachments, bounded trimming, JSON persistence (`/save`, `/load`, `--session`) |
+| `repl.*` | Commands (sessions, images, JSON, limits), multiline input, per-turn/session usage, history rollback on errors, Ctrl-C handling |
+| `query_runner.*` | Single query, file/image/stdin attachment, JSON/dry-run/out modes, exit status, config/quota/model/doctor commands |
 | `terminal.*` | Colors, help, usage/quota formatting, shell completion scripts |
 
 ## Security decisions
@@ -47,6 +47,8 @@ GoogleGemini       OpenAI-compatible     Anthropic            ConfigManager
 3. Stored keys use PBKDF2-HMAC-SHA256 (20k iterations, random 16-byte salt) + HMAC keystream + encrypt-then-MAC tag with constant-time verification. Records are self-contained and replay-safe across machines without the derived key.
 4. Config and session files are written `0600` via `O_NOFOLLOW` to avoid symlink attacks; stdin/file attachments are size-capped.
 5. JSON and CLI input are strictly validated; unbounded nesting and unknown options are rejected.
+6. `--dry-run` output redacts every supported auth header scheme (`x-goog-api-key`, `x-api-key`, `Authorization: Bearer`, `api_key=`, `token=`), so request inspection cannot leak keys.
+7. Conversation history is trimmed in user/assistant pairs after each turn; attachments are serialized with sessions but size-capped.
 
 ## Known limitation
 Machine-bound storage protects against casual offline reading but not against a same-user local attacker; use a secret manager via environment variables for stronger isolation.

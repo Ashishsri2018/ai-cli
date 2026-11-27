@@ -9,6 +9,7 @@
 #include "ai/utils.hpp"
 #include <fstream>
 #include <cstdio>
+#include <fstream>
 
 using namespace ai;
 
@@ -298,6 +299,9 @@ AI_TEST(RedactionAndSseLineSplitting) {
     std::string redacted = utils::redact_secrets("https://x/y?key=SUPERSECRET&model=a");
     ASSERT_TRUE(redacted.find("SUPERSECRET") == std::string::npos);
     ASSERT_TRUE(redacted.find("key=***") != std::string::npos);
+    std::string header = utils::redact_secrets("x-goog-api-key: AIzaSyShouldNotAppear");
+    ASSERT_TRUE(header.find("AIzaSyShouldNotAppear") == std::string::npos);
+    ASSERT_TRUE(header.find("x-goog-api-key: ***") != std::string::npos);
 
     std::string buffer = "data: first\r\ndata: second\r\n";
     std::string line;
@@ -306,4 +310,124 @@ AI_TEST(RedactionAndSseLineSplitting) {
     ASSERT_TRUE(utils::next_sse_line(buffer, line));
     ASSERT_STREQ(line.c_str(), "data: second");
     ASSERT_FALSE(utils::next_sse_line(buffer, line));
+}
+
+AI_TEST(CliNewFeatureFlags) {
+    const char* argv[] = {"ai", "--json", "--dry-run", "--out", "reply.txt",
+                          "--image", "a.png", "--image", "b.jpg", "--max-tokens", "800",
+                          "--doctor", "ignored"};
+    CliArgs args = CliParser::parse(13, const_cast<char**>(argv));
+    ASSERT_EQ(static_cast<int>(args.mode), static_cast<int>(CliMode::Doctor));
+    ASSERT_TRUE(args.json_output);
+    ASSERT_TRUE(args.dry_run);
+    ASSERT_STREQ(args.output_path.c_str(), "reply.txt");
+    ASSERT_EQ(args.image_paths.size(), 2);
+    ASSERT_STREQ(args.image_paths[1].c_str(), "b.jpg");
+    ASSERT_EQ(args.max_tokens, 800);
+
+    const char* bad[] = {"ai", "--max-tokens", "0", "hi"};
+    CliArgs invalid = CliParser::parse(4, const_cast<char**>(bad));
+    ASSERT_EQ(static_cast<int>(invalid.mode), static_cast<int>(CliMode::Error));
+}
+
+AI_TEST(KeyCacheReturnsConsistentValues) {
+    std::string path = "/tmp/ai_test_key_cache.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("openai", "sk-cached-key-123");
+    ASSERT_TRUE(cm.save());
+    auto first = cm.get_api_key("openai");
+    auto second = cm.get_api_key("openai");
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    ASSERT_STREQ(first->c_str(), second->c_str());
+    cm.set_api_key("openai", "sk-replaced-key-456");
+    ASSERT_STREQ(cm.get_api_key("openai")->c_str(), "sk-replaced-key-456");
+}
+
+AI_TEST(ConfigLimitsRoundtrip) {
+    std::string path = "/tmp/ai_test_limits.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_max_tokens(1234);
+    cm.set_max_history(17);
+    ASSERT_TRUE(cm.save());
+    ConfigManager cm2(path);
+    ASSERT_EQ(cm2.get_max_tokens(), 1234);
+    ASSERT_EQ(cm2.get_max_history(), 17);
+    cm2.set_max_history(-5);
+    ASSERT_EQ(cm2.get_max_history(), 50);
+}
+
+AI_TEST(SessionTrimKeepsUserPairs) {
+    ChatSession session;
+    for (int i = 0; i < 10; ++i) {
+        session.add_user_message("u" + std::to_string(i));
+        session.add_assistant_message("a" + std::to_string(i));
+    }
+    session.trim(4);
+    ASSERT_EQ(session.size(), 4);
+    ASSERT_STREQ(session.get_messages()[0].content.c_str(), "u8");
+    ASSERT_STREQ(session.get_messages()[1].content.c_str(), "a8");
+}
+
+AI_TEST(ImageAttachmentLoading) {
+    std::string path = "/tmp/ai_test_image.png";
+    std::ofstream file(path, std::ios::binary);
+    file << "\x89PNG\r\n\x1a\n" << "fake-image-bytes";
+    file.close();
+    Attachment image;
+    std::string error;
+    ASSERT_TRUE(utils::load_image_attachment(path, image, error));
+    ASSERT_STREQ(image.mime_type.c_str(), "image/png");
+    ASSERT_FALSE(image.base64_data.empty());
+    Attachment bad;
+    ASSERT_FALSE(utils::load_image_attachment("/tmp/ai_test_image.txt", bad, error));
+    std::remove(path.c_str());
+}
+
+AI_TEST(AttachmentsAppearInProviderPayloads) {
+    ChatSession session;
+    session.add_user_message("What is in this image?", {{"image/png", "QUJD"}});
+    RequestOptions opt;
+    opt.model = "gemini-flash-lite-latest";
+
+    auto gemini = ProviderFactory::create("google");
+    std::string err;
+    Json g = Json::parse(gemini->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    const auto& parts = g.get("contents")[0].get("parts");
+    ASSERT_EQ(parts.size(), 2);
+    ASSERT_STREQ(parts[1].get("inline_data").get("mime_type").as_string("").c_str(), "image/png");
+
+    auto openai = ProviderFactory::create("openai");
+    Json o = Json::parse(openai->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    const auto& content = o.get("messages")[0].get("content");
+    ASSERT_EQ(content.size(), 2);
+    ASSERT_TRUE(content[1].get("image_url").get("url").as_string("").find("data:image/png;base64,") == 0);
+
+    auto anthropic = ProviderFactory::create("anthropic");
+    Json a = Json::parse(anthropic->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    const auto& blocks = a.get("messages")[0].get("content");
+    ASSERT_EQ(blocks.size(), 2);
+    ASSERT_STREQ(blocks[1].get("source").get("media_type").as_string("").c_str(), "image/png");
+}
+
+AI_TEST(HttpErrorHints) {
+    ASSERT_TRUE(utils::http_error_hint(401).find("API key") != std::string::npos);
+    ASSERT_TRUE(utils::http_error_hint(429).find("Rate limit") != std::string::npos);
+    ASSERT_TRUE(utils::http_error_hint(404).find("Model") != std::string::npos);
+    ASSERT_TRUE(utils::http_error_hint(200).empty());
+}
+
+AI_TEST(DoctorChecksLocalConfig) {
+    std::string path = "/tmp/ai_test_doctor.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("google", "AIzaSyDoctorKey");
+    ASSERT_TRUE(cm.save());
+    ASSERT_TRUE(QueryRunner::doctor(cm));
+    std::remove(path.c_str());
 }

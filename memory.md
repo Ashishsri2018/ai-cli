@@ -38,6 +38,11 @@ Building a dependency-free, high-performance C++17 CLI client for cloud LLMs (Go
    - Added `--file`, `--session` persistence (`/save`, `/load`), `--timeout`, shell completions, custom endpoints for Gemini/Anthropic, non-zero exit codes.
    - Default Gemini model changed to `gemini-flash-lite-latest` after live testing showed older model IDs being throttled/retired.
    - Expanded test suite to 59/59 passing with known-answer crypto vectors and security regression tests; verified live streaming, usage, file input, quota and session resume.
+- **2026-11-27 (second pass)**:
+   - Added image attachments (`--image`, `/image`) with inline base64 payloads for Gemini, OpenAI and Anthropic; added `--json`, `--dry-run`, `--out`, `--max-tokens` and `--doctor`.
+   - Efficiency: cached decrypted keys (one KDF per process), single-pass SSE line consumption, user/assistant-pair history trimming (`max_history`, default 50).
+   - Usability: HTTP status hints, REPL `/sessions`, `/rename`, `/delete`, `/json`, `/max-history`, Ctrl-C handling, full header redaction (fixed a dry-run key leak found during live testing).
+   - Expanded test suite to 67/67; live-verified all new flags and REPL commands.
 
 
 

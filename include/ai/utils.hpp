@@ -4,6 +4,8 @@
 #include <vector>
 #include <optional>
 #include <cstddef>
+#include <functional>
+#include "ai/types.hpp"
 
 namespace ai::utils {
 
@@ -16,7 +18,10 @@ std::string replace_all(std::string str, const std::string& from, const std::str
 
 std::string redact_secrets(const std::string& text);
 bool next_sse_line(std::string& buffer, std::string& line);
+void consume_sse_lines(std::string& buffer, const std::function<void(const std::string&)>& on_line);
 bool looks_binary(const std::string& data);
+bool load_image_attachment(const std::string& path, Attachment& out, std::string& error);
+std::string http_error_hint(long status_code);
 
 std::string get_home_dir();
 std::string get_config_dir();

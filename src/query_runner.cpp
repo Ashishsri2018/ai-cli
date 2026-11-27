@@ -3,9 +3,53 @@
 #include "ai/provider.hpp"
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
+#include "ai/crypto.hpp"
 #include <iostream>
 
 namespace ai {
+
+namespace {
+
+Json usage_to_json(const UsageInfo& u) {
+    Json out = Json::object();
+    out["prompt_tokens"] = u.prompt_tokens;
+    out["completion_tokens"] = u.completion_tokens;
+    out["total_tokens"] = u.total_tokens;
+    out["cached_tokens"] = u.cached_tokens;
+    return out;
+}
+
+std::string pretty_or_raw(const std::string& text) {
+    std::string err;
+    Json parsed = Json::parse(text, err);
+    return err.empty() ? parsed.dump(2) : text;
+}
+
+std::string format_headers(const std::vector<std::string>& headers) {
+    std::string out;
+    for (const auto& h : headers) out += "  " + h + "\n";
+    return utils::redact_secrets(out);
+}
+
+std::string failure_message(const HttpResponse& resp) {
+    std::string reason = !resp.error.empty() ? resp.error
+                                             : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
+    return utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code);
+}
+
+bool emit_output(const std::string& text, const std::string& output_path) {
+    if (output_path.empty()) {
+        std::cout << text << "\n";
+        return true;
+    }
+    if (!utils::write_file(output_path, text + "\n")) {
+        term::print_error("Could not write output file: " + output_path);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, const CliArgs& args) {
     std::string prov_name = args.provider.empty() ? cm.get_default_provider() : args.provider;
@@ -47,44 +91,76 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         std::string attachment = "File: " + args.file_path + "\n```\n" + file_content + "\n```";
         full_query = full_query.empty() ? attachment : full_query + "\n\n" + attachment;
     }
-    if (full_query.empty()) {
+
+    std::vector<Attachment> images;
+    for (const auto& path : args.image_paths) {
+        Attachment image;
+        std::string error;
+        if (!utils::load_image_attachment(path, image, error)) {
+            term::print_error(error);
+            return false;
+        }
+        images.push_back(std::move(image));
+    }
+
+    if (full_query.empty() && images.empty()) {
         term::print_error("Empty prompt.");
         return false;
     }
-    session.add_user_message(full_query);
+    session.add_user_message(full_query, images);
 
     RequestOptions opt;
     opt.model = model;
     opt.system_prompt = sys_prompt;
     opt.temperature = temp;
+    opt.max_tokens = args.max_tokens > 0 ? args.max_tokens : cm.get_max_tokens();
     opt.stream = args.stream;
     opt.show_usage = args.show_usage;
+    opt.json_output = args.json_output;
 
     int timeout = args.timeout_sec > 0 ? args.timeout_sec : 0;
     std::string url = provider->get_endpoint(model, api_key, opt.stream);
     auto headers = provider->get_headers(api_key);
     std::string body = provider->build_request_body(session, opt);
 
+    if (args.dry_run) {
+        std::cout << "=== Dry run (no request sent) ===\n"
+                  << "Provider : " << prov_name << "\n"
+                  << "Model    : " << model << "\n"
+                  << "Endpoint : " << utils::redact_secrets(url) << "\n"
+                  << "Headers  :\n" << format_headers(headers)
+                  << "Body     :\n" << pretty_or_raw(body) << "\n";
+        return true;
+    }
+
     UsageInfo usage;
     if (opt.stream) {
         provider->reset_stream_state();
         std::string buffer;
+        std::string collected;
         auto on_chunk = [&](const std::string& raw) {
             provider->process_stream_chunk(raw, buffer, [&](const std::string& token) {
-                std::cout << token;
-                std::cout.flush();
-            }, [&](const UsageInfo& u) {
-                usage = u;
-            });
+                collected += token;
+                if (!opt.json_output) {
+                    std::cout << token;
+                    std::cout.flush();
+                }
+            }, [&](const UsageInfo& u) { usage = u; });
         };
         HttpResponse resp = timeout > 0 ? http_client.post_stream(url, headers, body, on_chunk, timeout)
                                         : http_client.post_stream(url, headers, body, on_chunk);
         if (resp.success) on_chunk("\n");
-        std::cout << "\n";
         if (!resp.success) {
-            term::print_error("Request failed: " + (!resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body)));
+            term::print_error("Request failed: " + failure_message(resp));
             return false;
         }
+        if (opt.json_output) {
+            Json result = Json::object();
+            result["text"] = collected;
+            if (usage.has_usage) result["usage"] = usage_to_json(usage);
+            return emit_output(result.dump(), args.output_path);
+        }
+        if (!emit_output(collected, args.output_path)) return false;
         if (args.show_usage) term::print_usage(usage);
         return true;
     }
@@ -92,10 +168,11 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     HttpResponse resp = timeout > 0 ? http_client.post(url, headers, body, timeout)
                                     : http_client.post(url, headers, body);
     if (!resp.success) {
-        term::print_error("Request failed: " + (!resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body)));
+        term::print_error("Request failed: " + failure_message(resp));
         return false;
     }
-    std::cout << provider->extract_response_text(resp.body) << "\n";
+    if (opt.json_output) return emit_output(resp.body, args.output_path);
+    if (!emit_output(provider->extract_response_text(resp.body), args.output_path)) return false;
     if (args.show_usage) term::print_usage(provider->extract_usage(resp.body));
     return true;
 }
