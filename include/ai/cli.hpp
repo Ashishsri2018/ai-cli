@@ -19,8 +19,10 @@ enum class CliMode {
     ShowTemperature,
     SetTemperature,
     CheckQuota,
+    Completion,
     Help,
-    Version
+    Version,
+    Error
 };
 
 struct CliArgs {
@@ -36,6 +38,10 @@ struct CliArgs {
     bool stream{true};
     bool color{true};
     bool show_usage{false};
+    std::string file_path;
+    std::string session_name;
+    std::string completion_shell;
+    int timeout_sec{0};
 
     std::string config_subcommand;
     std::vector<std::string> config_args;

@@ -1,41 +1,105 @@
 #include "ai/crypto.hpp"
 #include "ai/utils.hpp"
-#include <fstream>
 #include <sstream>
 #include <iomanip>
 #include <random>
+#include <cstring>
+#include <limits>
 #include <unistd.h>
 
 namespace ai::crypto {
 
 namespace {
 
-const std::string kEncPrefix = "enc:v1:";
-const std::string kSalt = "ai_cli_sec_salt_2026";
+const std::string kEncV1Prefix = "enc:v1:";
+const std::string kEncV2Prefix = "enc:v2:";
+const std::string kLegacySalt = "ai_cli_sec_salt_2026";
+constexpr int kIterations = 20000;
+constexpr size_t kSaltSize = 16;
+constexpr size_t kNonceSize = 12;
+constexpr size_t kTagSize = 32;
+constexpr size_t kDerivedSize = 64;
 
 std::string get_host_id() {
     std::string id;
-    if (utils::read_file("/etc/machine-id", id)) return utils::trim(id);
-    if (utils::read_file("/var/lib/dbus/machine-id", id)) return utils::trim(id);
-    char host[256];
-    if (gethostname(host, sizeof(host)) == 0) id += host;
+    if (utils::read_file("/etc/machine-id", id) && !utils::trim(id).empty()) return utils::trim(id);
+    if (utils::read_file("/var/lib/dbus/machine-id", id) && !utils::trim(id).empty()) return utils::trim(id);
+    char host[256] = {0};
+    if (gethostname(host, sizeof(host) - 1) == 0) id += host;
     id += ":" + utils::get_home_dir();
     return id.empty() ? "fallback_ai_device_id" : id;
 }
 
-std::vector<uint8_t> generate_keystream(const std::vector<uint8_t>& key, const std::vector<uint8_t>& nonce, size_t len) {
+void random_bytes(std::vector<uint8_t>& out, size_t count) {
+    std::random_device rd;
+    out.clear();
+    out.reserve(count);
+    while (out.size() < count) {
+        uint32_t value = rd();
+        for (int shift = 24; shift >= 0 && out.size() < count; shift -= 8) {
+            out.push_back(static_cast<uint8_t>((value >> shift) & 0xFF));
+        }
+    }
+}
+
+void append_be32(std::vector<uint8_t>& out, uint32_t value) {
+    out.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
+    out.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(value & 0xFF));
+}
+
+std::vector<uint8_t> legacy_keystream(const std::vector<uint8_t>& key,
+                                      const std::vector<uint8_t>& nonce, size_t len) {
     std::vector<uint8_t> stream;
     uint32_t counter = 0;
     while (stream.size() < len) {
         std::string seed(key.begin(), key.end());
-        seed.append(nonce.begin(), nonce.end());
-        seed.append(reinterpret_cast<char*>(&counter), sizeof(counter));
+        seed.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
+        const uint32_t be = counter;
+        seed.append(reinterpret_cast<const char*>(&be), sizeof(be));
         auto block = sha256_bytes(seed);
         stream.insert(stream.end(), block.begin(), block.end());
-        counter++;
+        ++counter;
     }
     stream.resize(len);
     return stream;
+}
+
+std::vector<uint8_t> derive_v2_keys(const std::vector<uint8_t>& salt) {
+    auto machine_key = get_machine_key();
+    return pbkdf2_sha256(machine_key, salt, kIterations, kDerivedSize);
+}
+
+std::vector<uint8_t> v2_keystream(const std::vector<uint8_t>& enc_key,
+                                  const std::vector<uint8_t>& nonce, size_t len) {
+    std::vector<uint8_t> stream;
+    uint32_t counter = 0;
+    while (stream.size() < len) {
+        std::vector<uint8_t> input = nonce;
+        append_be32(input, counter++);
+        auto block = hmac_sha256(enc_key, input);
+        stream.insert(stream.end(), block.begin(), block.end());
+    }
+    stream.resize(len);
+    return stream;
+}
+
+std::vector<uint8_t> xor_bytes(const std::vector<uint8_t>& data,
+                               const std::vector<uint8_t>& keystream) {
+    std::vector<uint8_t> out(data.size());
+    for (size_t i = 0; i < data.size(); ++i) {
+        out[i] = static_cast<uint8_t>(data[i] ^ keystream[i]);
+    }
+    return out;
+}
+
+std::vector<uint8_t> to_bytes(const std::string& text) {
+    return std::vector<uint8_t>(text.begin(), text.end());
+}
+
+std::string to_string(const std::vector<uint8_t>& bytes) {
+    return std::string(bytes.begin(), bytes.end());
 }
 
 } // namespace
@@ -43,53 +107,104 @@ std::vector<uint8_t> generate_keystream(const std::vector<uint8_t>& key, const s
 std::string sha256_hex(const std::string& input) {
     auto b = sha256_bytes(input);
     std::ostringstream ss;
-    for (uint8_t byte : b) ss << std::hex << std::setw(2) << std::setfill('0') << (int)byte;
+    for (uint8_t byte : b) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(byte);
     return ss.str();
 }
 
+std::vector<uint8_t> pbkdf2_sha256(const std::vector<uint8_t>& password,
+                                   const std::vector<uint8_t>& salt,
+                                   int iterations, size_t length) {
+    std::vector<uint8_t> out;
+    if (iterations <= 0 || length == 0) return out;
+    uint32_t blocks = static_cast<uint32_t>((length + 31) / 32);
+    for (uint32_t block = 1; block <= blocks; ++block) {
+        std::vector<uint8_t> input = salt;
+        append_be32(input, block);
+        auto u = hmac_sha256(password, input);
+        auto t = u;
+        for (int i = 1; i < iterations; ++i) {
+            u = hmac_sha256(password, u);
+            for (size_t j = 0; j < t.size(); ++j) t[j] ^= u[j];
+        }
+        out.insert(out.end(), t.begin(), t.end());
+    }
+    out.resize(length);
+    return out;
+}
+
 std::vector<uint8_t> get_machine_key() {
-    std::string seed = get_host_id() + ":" + kSalt;
-    return sha256_bytes(seed);
+    return sha256_bytes(get_host_id() + ":" + kLegacySalt);
 }
 
 bool is_encrypted(const std::string& text) {
-    return utils::starts_with(text, kEncPrefix);
+    return utils::starts_with(text, kEncV1Prefix) || utils::starts_with(text, kEncV2Prefix);
+}
+
+bool is_v1_encrypted(const std::string& text) {
+    return utils::starts_with(text, kEncV1Prefix);
 }
 
 std::string encrypt_key(const std::string& plaintext) {
     if (plaintext.empty() || is_encrypted(plaintext)) return plaintext;
-    auto key = get_machine_key();
 
-    std::vector<uint8_t> nonce(12);
-    std::random_device rd;
-    for (size_t i = 0; i < nonce.size(); ++i) nonce[i] = static_cast<uint8_t>(rd() & 0xFF);
+    std::vector<uint8_t> salt, nonce;
+    random_bytes(salt, kSaltSize);
+    random_bytes(nonce, kNonceSize);
 
-    auto keystream = generate_keystream(key, nonce, plaintext.size());
-    std::vector<uint8_t> payload;
+    auto keys = derive_v2_keys(salt);
+    std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
+    std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
+
+    auto plaintext_bytes = to_bytes(plaintext);
+    auto cipher = xor_bytes(plaintext_bytes, v2_keystream(enc_key, nonce, plaintext_bytes.size()));
+
+    std::vector<uint8_t> mac_input = salt;
+    mac_input.insert(mac_input.end(), nonce.begin(), nonce.end());
+    mac_input.insert(mac_input.end(), cipher.begin(), cipher.end());
+    auto tag = hmac_sha256(mac_key, mac_input);
+
+    std::vector<uint8_t> payload = salt;
     payload.insert(payload.end(), nonce.begin(), nonce.end());
-    for (size_t i = 0; i < plaintext.size(); ++i) {
-        payload.push_back(static_cast<uint8_t>(plaintext[i] ^ keystream[i]));
-    }
-    return kEncPrefix + base64_encode(payload);
+    payload.insert(payload.end(), cipher.begin(), cipher.end());
+    payload.insert(payload.end(), tag.begin(), tag.end());
+    return kEncV2Prefix + base64_encode(payload);
 }
 
 std::string decrypt_key(const std::string& ciphertext) {
+    if (ciphertext.empty()) return "";
     if (!is_encrypted(ciphertext)) return ciphertext;
-    std::string b64 = ciphertext.substr(kEncPrefix.size());
-    auto payload = base64_decode(b64);
-    if (payload.size() <= 12) return "";
 
-    std::vector<uint8_t> nonce(payload.begin(), payload.begin() + 12);
-    std::vector<uint8_t> cipher(payload.begin() + 12, payload.end());
-    auto key = get_machine_key();
-    auto keystream = generate_keystream(key, nonce, cipher.size());
+    if (utils::starts_with(ciphertext, kEncV2Prefix)) {
+        auto payload = base64_decode(ciphertext.substr(kEncV2Prefix.size()));
+        if (payload.size() < kSaltSize + kNonceSize + kTagSize) return "";
 
-    std::string recovered;
-    recovered.resize(cipher.size());
-    for (size_t i = 0; i < cipher.size(); ++i) {
-        recovered[i] = static_cast<char>(cipher[i] ^ keystream[i]);
+        std::vector<uint8_t> salt(payload.begin(), payload.begin() + kSaltSize);
+        std::vector<uint8_t> nonce(payload.begin() + kSaltSize, payload.begin() + kSaltSize + kNonceSize);
+        std::vector<uint8_t> cipher(payload.begin() + kSaltSize + kNonceSize, payload.end() - kTagSize);
+        std::vector<uint8_t> tag(payload.end() - kTagSize, payload.end());
+
+        auto keys = derive_v2_keys(salt);
+        std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
+        std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
+
+        std::vector<uint8_t> mac_input = salt;
+        mac_input.insert(mac_input.end(), nonce.begin(), nonce.end());
+        mac_input.insert(mac_input.end(), cipher.begin(), cipher.end());
+        if (!constant_time_equal(tag, hmac_sha256(mac_key, mac_input))) return "";
+
+        return to_string(xor_bytes(cipher, v2_keystream(enc_key, nonce, cipher.size())));
     }
-    return recovered;
+
+    auto payload = base64_decode(ciphertext.substr(kEncV1Prefix.size()));
+    if (payload.size() <= kNonceSize) return "";
+    std::vector<uint8_t> nonce(payload.begin(), payload.begin() + kNonceSize);
+    std::vector<uint8_t> cipher(payload.begin() + kNonceSize, payload.end());
+    return to_string(xor_bytes(cipher, legacy_keystream(get_machine_key(), nonce, cipher.size())));
+}
+
+std::string upgrade_encryption(const std::string& text) {
+    if (!is_v1_encrypted(text)) return text;
+    return encrypt_key(decrypt_key(text));
 }
 
 } // namespace ai::crypto

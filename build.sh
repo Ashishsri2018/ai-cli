@@ -82,9 +82,22 @@ fi
 COMPILER_VER="$("$COMPILER" --version 2>&1 | head -n 1)"
 echo -e "  Compiler         : ${GREEN}${COMPILER}${RESET} (${COMPILER_VER})"
 
-# Check libcurl availability
-if ! echo '#include <curl/curl.h>' | "$COMPILER" -E -x c++ - >/dev/null 2>&1; then
-    echo -e "${RED}Error: libcurl headers not found.${RESET}"
+# Check libcurl headers and link flags (Homebrew/Termux often need custom paths)
+CURL_CFLAGS=""
+CURL_LIBS="-lcurl"
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libcurl; then
+    CURL_CFLAGS="$(pkg-config --cflags libcurl)"
+    CURL_LIBS="$(pkg-config --libs libcurl)"
+elif command -v curl-config >/dev/null 2>&1; then
+    CURL_CFLAGS="$(curl-config --cflags)"
+    CURL_LIBS="$(curl-config --libs)"
+fi
+
+PROBE_SRC="$(mktemp /tmp/ai_curl_probe.XXXXXX.cpp)"
+PROBE_BIN="$(mktemp /tmp/ai_curl_probe.XXXXXX.bin)"
+printf '#include <curl/curl.h>\nint main() { return curl_easy_init() ? 0 : 1; }\n' > "$PROBE_SRC"
+if ! "$COMPILER" -std=c++17 $CURL_CFLAGS -x c++ "$PROBE_SRC" -o "$PROBE_BIN" $CURL_LIBS >/dev/null 2>&1 || ! "$PROBE_BIN"; then
+    echo -e "${RED}Error: libcurl headers/library not usable.${RESET}"
     echo -e "${YELLOW}Please install libcurl development package:${RESET}"
     if [[ "$PLATFORM" =~ "Android / Termux" ]]; then
         echo -e "  pkg install libcurl"
@@ -93,18 +106,22 @@ if ! echo '#include <curl/curl.h>' | "$COMPILER" -E -x c++ - >/dev/null 2>&1; th
     else
         echo -e "  Install libcurl development headers for your system."
     fi
+    rm -f "$PROBE_SRC" "$PROBE_BIN"
     exit 1
 fi
+rm -f "$PROBE_SRC" "$PROBE_BIN"
 echo -e "  libcurl headers  : ${GREEN}Found${RESET}"
+echo -e "  libcurl flags    : ${GREEN}${CURL_LIBS}${RESET}"
 
 # ==============================================================================
 # Step 3: Compilation & Unit Testing
 # ==============================================================================
 echo -e "\n${BOLD}${CYAN}=== Step 3: Compiling AI CLI Client & Running Tests ===${RESET}"
 
-make clean CXX="$COMPILER"
-make -j4 CXX="$COMPILER" TARGET="ai"
-make test CXX="$COMPILER" TEST_TARGET="run_tests"
+BASE_FLAGS="-std=c++17 -Wall -Wextra -O2 -Iinclude -MMD -MP"
+make clean CXX="$COMPILER" CXXFLAGS="$BASE_FLAGS $CURL_CFLAGS" LDFLAGS="$CURL_LIBS"
+make -j4 CXX="$COMPILER" CXXFLAGS="$BASE_FLAGS $CURL_CFLAGS" LDFLAGS="$CURL_LIBS" TARGET="ai"
+make test CXX="$COMPILER" CXXFLAGS="$BASE_FLAGS $CURL_CFLAGS" LDFLAGS="$CURL_LIBS" TEST_TARGET="run_tests"
 echo -e "  Unit Tests       : ${GREEN}All Unit Tests Passed Successfully${RESET}"
 
 # ==============================================================================
@@ -143,19 +160,15 @@ fi
 
 INSTALL_DIR="${CANDIDATE_DIRS[0]}"
 
-# Copy and replace old binary
-cp -f ai "$INSTALL_DIR/ai"
-chmod 755 "$INSTALL_DIR/ai"
-
-# Also install to secondary global dirs if available and writable
-for extra_dir in "${CANDIDATE_DIRS[@]:1}"; do
-    if [ -w "$extra_dir" ]; then
-        cp -f ai "$extra_dir/ai" 2>/dev/null || true
-        chmod 755 "$extra_dir/ai" 2>/dev/null || true
-    fi
-done
-
-echo -e "  Installed to     : ${GREEN}${INSTALL_DIR}/ai${RESET}"
+# Install to exactly one destination; never clobber unrelated binaries silently
+if [ -e "$INSTALL_DIR/ai" ] && ! cmp -s ai "$INSTALL_DIR/ai" && [ "${FORCE:-0}" != "1" ]; then
+    echo -e "${YELLOW}An existing 'ai' binary is at ${INSTALL_DIR}/ai. Skipping install.${RESET}"
+    echo -e "${YELLOW}Re-run with FORCE=1 ./build.sh to overwrite it.${RESET}"
+else
+    cp -f ai "$INSTALL_DIR/ai"
+    chmod 755 "$INSTALL_DIR/ai"
+    echo -e "  Installed to     : ${GREEN}${INSTALL_DIR}/ai${RESET}"
+fi
 
 # ==============================================================================
 # Step 5: Verification of Global PATH Reachability

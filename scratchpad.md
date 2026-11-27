@@ -3,7 +3,8 @@
 ## Provider API Formats
 
 ### 1. Google Gemini
-- URL: `https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?key={apiKey}&alt=sse`
+- URL: `https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse`
+- Auth header: `x-goog-api-key: {apiKey}` (never put the key in the URL)
 - Payload:
 ```json
 {

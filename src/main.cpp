@@ -4,56 +4,66 @@
 #include "ai/terminal.hpp"
 #include "ai/repl.hpp"
 #include "ai/query_runner.hpp"
+#include "ai/utils.hpp"
 #include <iostream>
 
 int main(int argc, char* argv[]) {
     try {
-    using namespace ai;
-    CliArgs args = CliParser::parse(argc, argv);
-    term::set_color_enabled(args.color);
+        using namespace ai;
+        CliArgs args = CliParser::parse(argc, argv);
+        term::set_color_enabled(args.color);
 
-    if (args.mode == CliMode::Help) { term::print_help(); return 0; }
-    if (args.mode == CliMode::Version) { term::print_version(); return 0; }
+        if (args.mode == CliMode::Error) {
+            term::print_error(args.error_message);
+            return 2;
+        }
+        if (args.mode == CliMode::Help) { term::print_help(); return 0; }
+        if (args.mode == CliMode::Version) { term::print_version(); return 0; }
+        if (args.mode == CliMode::Completion) { term::print_completion(args.completion_shell); return 0; }
 
-    ConfigManager cm;
-    CurlHttpClient http_client;
+        ConfigManager cm;
+        if (!cm.load_ok()) {
+            term::print_error("Configuration is invalid (" + cm.load_error() + "). Fix or remove " +
+                              utils::get_config_file_path() + "; changes will not be saved until then.");
+        }
+        CurlHttpClient http_client;
 
-    if (args.mode == CliMode::ListConfig || args.mode == CliMode::SetConfig || args.mode == CliMode::DelConfig ||
-        args.mode == CliMode::ShowSystemPrompt || args.mode == CliMode::SetSystemPrompt ||
-        args.mode == CliMode::ShowTemperature || args.mode == CliMode::SetTemperature) {
-        QueryRunner::handle_config_command(cm, args);
-        return 0;
-    }
+        if (args.mode == CliMode::ListConfig || args.mode == CliMode::SetConfig ||
+            args.mode == CliMode::DelConfig || args.mode == CliMode::ShowSystemPrompt ||
+            args.mode == CliMode::SetSystemPrompt || args.mode == CliMode::ShowTemperature ||
+            args.mode == CliMode::SetTemperature) {
+            QueryRunner::handle_config_command(cm, args);
+            return 0;
+        }
 
-    if (args.mode == CliMode::ListProviders) {
-        QueryRunner::list_supported_providers(cm);
-        return 0;
-    }
+        if (args.mode == CliMode::ListProviders) {
+            QueryRunner::list_supported_providers(cm);
+            return 0;
+        }
 
-    if (args.mode == CliMode::ListModels) {
-        QueryRunner::list_provider_models(cm, http_client, args.provider);
-        return 0;
-    }
+        if (args.mode == CliMode::ListModels) {
+            QueryRunner::list_provider_models(cm, http_client, args.provider);
+            return 0;
+        }
 
-    if (args.mode == CliMode::CheckQuota) {
-        QueryRunner::check_provider_quota(cm, http_client, args.provider);
-        return 0;
-    }
+        if (args.mode == CliMode::CheckQuota) {
+            QueryRunner::check_provider_quota(cm, http_client, args.provider);
+            return 0;
+        }
 
-    if (args.mode == CliMode::Chat) {
-        RequestOptions opt;
-        opt.model = args.model;
-        opt.system_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
-        opt.temperature = args.has_temperature ? args.temperature : cm.get_temperature();
-        opt.stream = args.stream;
-        opt.show_usage = args.show_usage;
-        ReplSession repl(cm, http_client, opt);
-        repl.run();
-        return 0;
-    }
+        if (args.mode == CliMode::Chat) {
+            RequestOptions opt;
+            opt.model = args.model;
+            opt.system_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
+            opt.temperature = args.has_temperature ? args.temperature : cm.get_temperature();
+            opt.stream = args.stream;
+            opt.show_usage = args.show_usage;
+            ReplSession repl(cm, http_client, opt, args.session_name, args.timeout_sec);
+            repl.run();
+            return 0;
+        }
 
-    QueryRunner::run_single_query(cm, http_client, args);
-    return 0;
+        return QueryRunner::run_single_query(cm, http_client, args) ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << "\n";
         return 1;

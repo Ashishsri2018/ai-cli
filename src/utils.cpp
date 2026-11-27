@@ -7,6 +7,10 @@
 #include <unistd.h>
 #include <filesystem>
 #include <algorithm>
+#include <fcntl.h>
+#include <cerrno>
+#include <cstring>
+#include <cctype>
 
 namespace fs = std::filesystem;
 
@@ -71,13 +75,73 @@ std::string get_config_file_path() {
     return get_config_dir() + "/config.json";
 }
 
-bool read_file(const std::string& path, std::string& out_content) {
+std::string get_sessions_dir() {
+    return get_config_dir() + "/sessions";
+}
+
+std::string get_session_path(const std::string& name) {
+    std::string safe;
+    for (char c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') safe += c;
+        else safe += '_';
+    }
+    if (safe.empty()) safe = "default";
+    return get_sessions_dir() + "/" + safe + ".json";
+}
+
+std::string redact_secrets(const std::string& text) {
+    static const char* markers[] = {"key=", "api_key=", "apikey=", "token=", "access_token="};
+    std::string result = text;
+    for (const char* marker : markers) {
+        size_t pos = 0;
+        while ((pos = result.find(marker, pos)) != std::string::npos) {
+            size_t start = pos + std::strlen(marker);
+            size_t end = result.find_first_of("&\"' \t\r\n", start);
+            if (end == std::string::npos) end = result.size();
+            if (end > start) result.replace(start, end - start, "***");
+            pos = start + 3;
+        }
+    }
+    for (const char* prefix : {"Bearer ", "x-api-key: "}) {
+        size_t pos = 0;
+        while ((pos = result.find(prefix, pos)) != std::string::npos) {
+            size_t start = pos + std::strlen(prefix);
+            size_t end = result.find_first_of("\r\n", start);
+            if (end == std::string::npos) end = result.size();
+            if (end > start) result.replace(start, end - start, "***");
+            pos = start + 3;
+        }
+    }
+    return result;
+}
+
+bool next_sse_line(std::string& buffer, std::string& line) {
+    size_t pos = 0;
+    while (pos < buffer.size() && buffer[pos] != '\n' && buffer[pos] != '\r') ++pos;
+    if (pos == buffer.size()) return false;
+    line.assign(buffer.data(), pos);
+    size_t end = pos + 1;
+    if (buffer[pos] == '\r' && end < buffer.size() && buffer[end] == '\n') ++end;
+    buffer.erase(0, end);
+    return true;
+}
+
+bool looks_binary(const std::string& data) {
+    return data.find('\0') != std::string::npos;
+}
+
+bool read_file(const std::string& path, std::string& out_content, size_t max_bytes) {
     std::ifstream file(path, std::ios::in | std::ios::binary);
     if (!file.is_open()) return false;
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    out_content = ss.str();
-    return true;
+    out_content.clear();
+    char buffer[8192];
+    while (file) {
+        file.read(buffer, std::min<size_t>(sizeof(buffer), max_bytes - out_content.size()));
+        std::streamsize got = file.gcount();
+        if (got > 0) out_content.append(buffer, static_cast<size_t>(got));
+        if (out_content.size() >= max_bytes || file.eof()) break;
+    }
+    return !file.bad();
 }
 
 bool write_file(const std::string& path, const std::string& content, bool secure) {
@@ -85,26 +149,26 @@ bool write_file(const std::string& path, const std::string& content, bool secure
     fs::path p(path);
     if (p.has_parent_path()) {
         fs::create_directories(p.parent_path(), ec);
+        if (secure) fs::permissions(p.parent_path(), fs::perms::owner_all, fs::perm_options::replace, ec);
     }
 
-    // Set restrictive umask before creating the file to prevent TOCTOU race
-    mode_t old_umask = 0;
-    if (secure) {
-        old_umask = umask(S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH); // 077
-    }
+    int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+    if (secure) flags |= O_NOFOLLOW;
+    mode_t mode = secure ? 0600 : 0666;
+    int fd = ::open(path.c_str(), flags, mode);
+    if (fd < 0) return false;
 
-    std::ofstream file(path, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) {
-        if (secure) umask(old_umask);
-        return false;
+    size_t offset = 0;
+    while (offset < content.size()) {
+        ssize_t written = ::write(fd, content.data() + offset, content.size() - offset);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            return false;
+        }
+        offset += static_cast<size_t>(written);
     }
-    file << content;
-    file.close();
-
-    if (secure) {
-        umask(old_umask);
-        chmod(path.c_str(), S_IRUSR | S_IWUSR); // 0600
-    }
+    if (::fsync(fd) != 0 || ::close(fd) != 0) return false;
     return true;
 }
 

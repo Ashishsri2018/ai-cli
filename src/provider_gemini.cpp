@@ -3,14 +3,24 @@
 
 namespace ai {
 
-std::string GoogleGeminiProvider::get_endpoint(const std::string& model, const std::string& key, bool stream) const {
-    std::string m = model.empty() ? get_default_model() : model;
-    std::string action = stream ? "streamGenerateContent?alt=sse&key=" : "generateContent?key=";
-    return "https://generativelanguage.googleapis.com/v1beta/models/" + m + ":" + action + key;
+namespace {
+
+std::string join_url(const std::string& base, const std::string& path) {
+    return (utils::ends_with(base, "/") ? base.substr(0, base.size() - 1) : base) + path;
 }
 
-std::vector<std::string> GoogleGeminiProvider::get_headers(const std::string&) const {
-    return {"Content-Type: application/json"};
+} // namespace
+
+std::string GoogleGeminiProvider::get_endpoint(const std::string& model, const std::string&, bool stream) const {
+    std::string m = model.empty() ? get_default_model() : model;
+    const char* action = stream ? ":streamGenerateContent?alt=sse" : ":generateContent";
+    return join_url(base_url_, "/models/" + m + action);
+}
+
+std::vector<std::string> GoogleGeminiProvider::get_headers(const std::string& api_key) const {
+    std::vector<std::string> headers = {"Content-Type: application/json"};
+    if (!api_key.empty()) headers.push_back("x-goog-api-key: " + api_key);
+    return headers;
 }
 
 std::string GoogleGeminiProvider::build_request_body(const ChatSession& session, const RequestOptions& options) const {
@@ -50,14 +60,17 @@ std::string GoogleGeminiProvider::extract_response_text(const std::string& respo
     std::string err;
     Json root = Json::parse(response_json, err);
     if (!err.empty() || !root.is_object()) return "";
-    const auto& cand = root.get("candidates");
-    if (cand.is_array() && cand.size() > 0) {
-        const auto& parts = cand[0].get("content").get("parts");
-        if (parts.is_array() && parts.size() > 0) {
-            return parts[0].get("text").as_string();
-        }
+    const auto& candidates = root.get("candidates");
+    if (!candidates.is_array() || candidates.size() == 0) return "";
+    const auto& parts = candidates[0].get("content").get("parts");
+    if (!parts.is_array()) return "";
+
+    std::string text;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].get("thought").as_bool(false)) continue;
+        text += parts[i].get("text").as_string("");
     }
-    return "";
+    return text;
 }
 
 UsageInfo GoogleGeminiProvider::extract_usage(const std::string& response_json) const {
@@ -79,35 +92,29 @@ UsageInfo GoogleGeminiProvider::extract_usage(const std::string& response_json) 
     return usage;
 }
 
-void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer, StreamCallback callback, UsageCallback usage_callback) {
+void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer,
+                                                StreamCallback callback, UsageCallback usage_callback) {
     line_buffer += raw_chunk;
-    size_t pos = 0;
-    while ((pos = line_buffer.find('\n')) != std::string::npos) {
-        std::string line = line_buffer.substr(0, pos);
-        line_buffer.erase(0, pos + 1);
+    std::string line;
+    while (utils::next_sse_line(line_buffer, line)) {
         line = utils::trim(line);
         if (line.empty() || !utils::starts_with(line, "data:")) continue;
         std::string data = utils::trim(line.substr(5));
-        if (data == "[DONE]") continue;
+        if (data.empty() || data == "[DONE]") continue;
 
         std::string text = extract_response_text(data);
-        if (!text.empty() && callback) {
-            callback(text);
-        }
+        if (!text.empty() && callback) callback(text);
 
         if (usage_callback) {
             UsageInfo usage = extract_usage(data);
-            if (usage.has_usage) {
-                usage_callback(usage);
-            }
+            if (usage.has_usage) usage_callback(usage);
         }
     }
 }
 
 std::vector<std::string> GoogleGeminiProvider::list_models(IHttpClient& client, const std::string& api_key) {
     std::vector<std::string> models;
-    std::string url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + api_key;
-    HttpResponse resp = client.get(url, {"Content-Type: application/json"});
+    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
     if (!resp.success) return models;
 
     std::string err;
@@ -118,7 +125,7 @@ std::vector<std::string> GoogleGeminiProvider::list_models(IHttpClient& client, 
     if (!arr.is_array()) return models;
 
     for (size_t i = 0; i < arr.size(); ++i) {
-        std::string name = arr[i].get("name").as_string();
+        std::string name = arr[i].get("name").as_string("");
         if (utils::starts_with(name, "models/")) name = name.substr(7);
 
         const auto& methods = arr[i].get("supportedGenerationMethods");
@@ -146,9 +153,9 @@ QuotaInfo GoogleGeminiProvider::check_quota(IHttpClient& client, const std::stri
         return q;
     }
 
-    std::string url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + api_key;
-    HttpResponse resp = client.get(url, {"Content-Type: application/json"});
+    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
     if (resp.success && resp.status_code == 200) {
+        q.supported = true;
         q.success = true;
         q.status = "Active";
         q.info_message = "Standard API key verified. Gemini uses rate-limit quotas (e.g. 15 RPM / 1M TPM on Free Tier, pay-as-you-go on Blaze).";

@@ -6,6 +6,10 @@ namespace ai {
 
 class AnthropicProvider : public LLMProvider {
 public:
+    explicit AnthropicProvider(std::string base_url = "https://api.anthropic.com/v1")
+        : base_url_(std::move(base_url)) {}
+
+    void reset_stream_state() override { stream_usage_ = UsageInfo{}; }
     std::string get_name() const override { return "anthropic"; }
     std::string get_default_model() const override { return "claude-3-5-haiku-20241022"; }
     std::string get_endpoint(const std::string& model, const std::string& api_key, bool stream) const override;
@@ -18,6 +22,7 @@ public:
     QuotaInfo check_quota(IHttpClient& client, const std::string& api_key) override;
 
 private:
+    std::string base_url_;
     UsageInfo stream_usage_;
 };
 

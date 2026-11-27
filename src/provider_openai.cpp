@@ -23,10 +23,13 @@ std::vector<std::string> OpenAIProvider::get_headers(const std::string& api_key)
 std::string OpenAIProvider::build_request_body(const ChatSession& session, const RequestOptions& options) const {
     Json root = Json::object();
     root["model"] = options.model.empty() ? default_model_ : options.model;
-    root["temperature"] = options.temperature;
+    std::string model = options.model.empty() ? default_model_ : options.model;
+    bool reasoning = model.find("o1") == 0 || model.find("o3") == 0 ||
+                     model.find("o4") == 0 || model.find("gpt-5") == 0;
+    if (!reasoning) root["temperature"] = options.temperature;
     root["stream"] = options.stream;
 
-    if (options.stream) {
+    if (options.stream && name_ == "openai") {
         Json stream_options = Json::object();
         stream_options["include_usage"] = true;
         root["stream_options"] = stream_options;
@@ -90,10 +93,8 @@ UsageInfo OpenAIProvider::extract_usage(const std::string& response_json) const 
 
 void OpenAIProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer, StreamCallback callback, UsageCallback usage_callback) {
     line_buffer += raw_chunk;
-    size_t pos = 0;
-    while ((pos = line_buffer.find('\n')) != std::string::npos) {
-        std::string line = line_buffer.substr(0, pos);
-        line_buffer.erase(0, pos + 1);
+    std::string line;
+    while (utils::next_sse_line(line_buffer, line)) {
         line = utils::trim(line);
         if (line.empty() || !utils::starts_with(line, "data:")) continue;
         std::string data = utils::trim(line.substr(5));
@@ -162,7 +163,9 @@ QuotaInfo OpenAIProvider::check_quota(IHttpClient& client, const std::string& ap
 
     if (name_ == "deepseek") {
         q.console_url = "https://platform.deepseek.com/top_up";
-        std::string url = "https://api.deepseek.com/user/balance";
+        std::string url = utils::ends_with(base_url_, "/v1")
+                              ? base_url_.substr(0, base_url_.size() - 3) + "/user/balance"
+                              : "https://api.deepseek.com/user/balance";
         HttpResponse resp = client.get(url, headers);
         if (resp.success) {
             std::string err;
@@ -190,7 +193,9 @@ QuotaInfo OpenAIProvider::check_quota(IHttpClient& client, const std::string& ap
 
     if (name_ == "openrouter" || base_url_.find("openrouter.ai") != std::string::npos) {
         q.console_url = "https://openrouter.ai/credits";
-        std::string url = "https://openrouter.ai/api/v1/credits";
+        std::string url = base_url_.find("openrouter.ai") != std::string::npos
+                              ? (utils::ends_with(base_url_, "/") ? base_url_ : base_url_ + "/") + "credits"
+                              : "https://openrouter.ai/api/v1/credits";
         HttpResponse resp = client.get(url, headers);
         if (resp.success) {
             std::string err;
@@ -221,6 +226,7 @@ QuotaInfo OpenAIProvider::check_quota(IHttpClient& client, const std::string& ap
         q.console_url = "https://console.groq.com/settings/limits";
         auto models = list_models(client, api_key);
         if (!models.empty()) {
+            q.supported = true;
             q.success = true;
             q.status = "Active";
             q.info_message = "Standard API key verified. Groq manages rate limits (RPM/TPM) per tier in the Groq console.";
@@ -235,6 +241,7 @@ QuotaInfo OpenAIProvider::check_quota(IHttpClient& client, const std::string& ap
     q.console_url = "https://platform.openai.com/usage";
     auto models = list_models(client, api_key);
     if (!models.empty()) {
+        q.supported = true;
         q.success = true;
         q.status = "Active";
         q.info_message = "Standard API key verified. OpenAI project keys (sk-...) do not expose billing endpoints. View account balance & costs in the OpenAI usage dashboard.";

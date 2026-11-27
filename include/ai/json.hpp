@@ -43,8 +43,14 @@ public:
 
     bool as_bool(bool def = false) const { return is_bool() ? bool_val_ : def; }
     double as_number(double def = 0.0) const { return is_number() ? num_val_ : def; }
-    int as_int(int def = 0) const { return is_number() ? static_cast<int>(num_val_) : def; }
-    const std::string& as_string() const { return str_val_; }
+    int as_int(int def = 0) const {
+        if (!is_number() || num_val_ < -2147483648.0 || num_val_ > 2147483647.0) return def;
+        return static_cast<int>(num_val_);
+    }
+    const std::string& as_string() const {
+        static const std::string empty;
+        return is_string() ? str_val_ : empty;
+    }
     std::string as_string(const std::string& def) const { return is_string() ? str_val_ : def; }
 
     void push_back(const Json& v) { if (type_ == JsonType::Array) arr_val_.push_back(v); }

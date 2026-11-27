@@ -2,6 +2,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cstring>
+#include <algorithm>
 
 namespace ai::crypto {
 
@@ -66,6 +67,37 @@ std::vector<uint8_t> sha256_bytes(const std::string& input) {
     return out;
 }
 
+std::vector<uint8_t> hmac_sha256(const std::vector<uint8_t>& key, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> k(64, 0);
+    if (key.size() > 64) {
+        auto hashed = sha256_bytes(std::string(key.begin(), key.end()));
+        std::copy(hashed.begin(), hashed.end(), k.begin());
+    } else {
+        std::copy(key.begin(), key.end(), k.begin());
+    }
+
+    std::vector<uint8_t> inner(64), outer(64);
+    for (size_t i = 0; i < 64; ++i) {
+        inner[i] = k[i] ^ 0x36;
+        outer[i] = k[i] ^ 0x5c;
+    }
+
+    std::vector<uint8_t> inner_msg = inner;
+    inner_msg.insert(inner_msg.end(), data.begin(), data.end());
+    auto inner_hash = sha256_bytes(std::string(inner_msg.begin(), inner_msg.end()));
+
+    std::vector<uint8_t> outer_msg = outer;
+    outer_msg.insert(outer_msg.end(), inner_hash.begin(), inner_hash.end());
+    return sha256_bytes(std::string(outer_msg.begin(), outer_msg.end()));
+}
+
+bool constant_time_equal(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    if (a.size() != b.size()) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 std::string base64_encode(const std::vector<uint8_t>& data) {
     std::string ret;
     int val = 0, valb = -6;
@@ -80,14 +112,24 @@ std::string base64_encode(const std::vector<uint8_t>& data) {
 
 std::vector<uint8_t> base64_decode(const std::string& encoded) {
     std::vector<uint8_t> out;
+    if (encoded.empty() || (encoded.size() % 4) != 0) return out;
+
     std::vector<int> T(256, -1);
     for (int i = 0; i < 64; ++i) T[static_cast<uint8_t>(kBase64Chars[i])] = i;
+
+    size_t padding = 0;
+    while (padding < encoded.size() && encoded[encoded.size() - 1 - padding] == '=') ++padding;
+    if (padding > 2) return {};
+
     int val = 0, valb = -8;
-    for (uint8_t c : encoded) {
-        if (T[c] == -1) break;
+    size_t data_end = encoded.size() - padding;
+    for (size_t i = 0; i < data_end; ++i) {
+        uint8_t c = static_cast<uint8_t>(encoded[i]);
+        if (T[c] == -1) return {};
         val = (val << 6) + T[c]; valb += 6;
         if (valb >= 0) { out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF)); valb -= 8; }
     }
+    if (out.size() % 3 != (3 - padding) % 3) return {};
     return out;
 }
 

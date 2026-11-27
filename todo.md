@@ -1,44 +1,22 @@
-# Todo List: C++ Cloud LLM Terminal Client (`ai`)
+# Todo: `ai` CLI
 
-- [x] Initialize project structure and documentation (`architecture.md`, `styleguide.md`, `scratchpad.md`, `memory.md`, `Makefile`)
-- [x] Core Data Structures & JSON Library (`include/ai/types.hpp`, `include/ai/json.hpp`, `src/json_dump.cpp`, `src/json_parse.cpp`)
-- [x] Utility Functions & OS Helpers (`include/ai/utils.hpp`, `src/utils.cpp`)
-- [x] Config & Key Management (`include/ai/config.hpp`, `src/config.cpp`)
-- [x] Chat Session & History Management (`include/ai/session.hpp`, `src/session.cpp`)
-- [x] HTTP/HTTPS Client & SSE Stream Decoder (`include/ai/http_client.hpp`, `src/http_client.cpp`)
-- [x] LLM Provider Interface & Implementations (Google, OpenAI, Anthropic, Groq, DeepSeek, Ollama)
-- [x] Terminal Styling, ANSI, and TTY UI (`include/ai/terminal.hpp`, `src/terminal.cpp`)
-- [x] CLI Argument Parsing & Command Routing (`include/ai/cli.hpp`, `src/cli.cpp`)
-- [x] Interactive REPL Mode (`include/ai/repl.hpp`, `src/repl.cpp`)
-- [x] Query Runner & Config Handler (`include/ai/query_runner.hpp`, `src/query_runner.cpp`, `src/config_cmd.cpp`, `src/models_cmd.cpp`)
-- [x] Main Entrypoint (`src/main.cpp`)
-- [x] Dynamic Remote Model Discovery & Provider Selection
-- [x] Bare Flag Listing & Secure API Key Encryption
-- [x] System Prompt & Temperature Bare Flags & Persistent Storage:
-  - [x] Add `system_prompt` and `temperature` fields, getters, setters, and JSON serialization to `include/ai/config.hpp` and `src/config.cpp`
-  - [x] Update `include/ai/cli.hpp` and `src/cli.cpp` to support `ShowSystemPrompt`, `SetSystemPrompt`, `ShowTemperature`, `SetTemperature`
-  - [x] Update `src/config_cmd.cpp` to handle printing, setting, and deleting system prompt and temperature
-  - [x] Update `src/query_runner.cpp` and `src/repl.cpp` to use configured default system prompt and temperature
-  - [x] Update `src/main.cpp` for new CLI modes
-  - [x] Add unit tests in `tests/test_config.cpp` and `tests/test_cli.cpp` (31/31 passing)
-  - [x] Run `./build.sh`, verify all unit tests pass, and test live commands (`ai -s`, `ai -s "..."`, `ai -t`, `ai -t 0.3`, `ai "..."`)
-  - [x] Update `README.md`, `architecture.md`, `memory.md`, and walkthrough
-- [x] Create and push remote GitHub repository via `gh` CLI
-- [x] Token Usage & Cache Metrics (`-u`, `--usage`):
-  - [x] Extract token counts in Google Gemini (`usageMetadata`), OpenAI (`usage`), and Anthropic (`message_start`, `message_delta`)
-  - [x] Add `UsageCallback` in streaming SSE pipeline
-  - [x] Add REPL `/usage [on|off]` command and session total token summary
-  - [x] Add unit tests for token extraction across providers
-- [x] Account Quota & Credit Balance Checking (`-q`, `--quota`, `--balance`, `/quota`):
-  - [x] Define `QuotaInfo` struct and `LLMProvider::check_quota` interface
-  - [x] Implement live balance check for DeepSeek (`/user/balance`)
-  - [x] Implement live credit balance calculation for OpenRouter (`/api/v1/credits`)
-  - [x] Implement API key validity & plan dashboard links for Google Gemini, Anthropic Claude, OpenAI, and Groq
-  - [x] Support checking active provider, specific provider (`ai -q <provider>`), and all providers (`ai -q all`)
-  - [x] Add `/quota` and `/balance` REPL commands
-  - [x] Add unit tests for DeepSeek, OpenRouter, and Gemini quota checks (39/39 passing)
-- [x] Build & Environment Improvements:
-  - [x] Make `Makefile` and `build.sh` handle unprivileged user environments (fallback to `~/.local/bin/ai`)
-- [x] Update all project documentation (`README.md`, `architecture.md`, `memory.md`, `scratchpad.md`, `todo.md`)
+## Completed
+- [x] Project structure, docs, Makefile/build script
+- [x] JSON parser/serializer, utilities, config & key management
+- [x] HTTP client with SSE streaming, provider abstraction and 7 providers
+- [x] CLI parsing, REPL, query runner, main dispatch, 39 initial unit tests
+- [x] Dynamic model discovery, bare flags, system prompt/temperature persistence
+- [x] Token usage & cache metrics, quota/balance checks, `-q all`
+- [x] Build/install support for unprivileged environments
+- [x] **Security hardening**: `enc:v2` authenticated key storage (PBKDF2 + HMAC + random salt/nonce), v1 migration, strict base64, header-based API keys, redirect disabling, secret redaction, 0600 `O_NOFOLLOW` writes
+- [x] **Correctness**: strict JSON grammar (surrogates, depth limit, trailing input), strict CLI validation with `--`, temperature bounds, failed-turn history rollback, `/models` command fix, decrypted `-q all`, exit codes on failure, SSE final-line flush, usage state reset, model defaults that work with the live API
+- [x] **Features**: `--file` attachment, named resumable sessions (`--session`, `/save`, `/load`), `--timeout`, shell completions, `--set/--del endpoint`, custom endpoints for Gemini/Anthropic
+- [x] **Efficiency**: curl handle reuse, bounded SSE/stdin/file buffers, header dependency tracking in Makefile, single-directory install in `build.sh`
+- [x] Regression test suite expanded to 59 tests (known crypto vectors, tamper detection, header enforcement, redaction, session persistence, CLI errors)
+- [x] Live verification with Gemini API (streaming, no-stream + usage, file input, quota, REPL sessions)
 
-
+## Future ideas
+- [ ] Optional OS keyring backend (libsecret/Keychain/DPAPI) behind a build flag
+- [ ] Image attachments for vision models
+- [ ] Configurable temperature ceilings per provider
+- [ ] Prompt templates and variable substitution

@@ -4,6 +4,7 @@ run_tests
 
 # Object files
 *.o
+*.d
 src/*.o
 tests/*.o
 

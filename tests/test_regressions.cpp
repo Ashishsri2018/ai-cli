@@ -1,0 +1,309 @@
+#include "test_runner.hpp"
+#include "ai/crypto.hpp"
+#include "ai/json.hpp"
+#include "ai/cli.hpp"
+#include "ai/config.hpp"
+#include "ai/session.hpp"
+#include "ai/provider.hpp"
+#include "ai/query_runner.hpp"
+#include "ai/utils.hpp"
+#include <fstream>
+#include <cstdio>
+
+using namespace ai;
+
+namespace {
+
+class RecordingHttpClient : public IHttpClient {
+public:
+    HttpResponse response;
+    std::vector<std::string> urls;
+    std::vector<std::vector<std::string>> headers;
+    std::vector<std::string> bodies;
+
+    HttpResponse get(const std::string& url, const std::vector<std::string>& h, int) override {
+        urls.push_back(url); headers.push_back(h); return response;
+    }
+    HttpResponse post(const std::string& url, const std::vector<std::string>& h,
+                      const std::string& body, int) override {
+        urls.push_back(url); headers.push_back(h); bodies.push_back(body); return response;
+    }
+    HttpResponse post_stream(const std::string& url, const std::vector<std::string>& h,
+                             const std::string& body, StreamChunkCallback, int) override {
+        urls.push_back(url); headers.push_back(h); bodies.push_back(body); return response;
+    }
+    bool saw_header(const std::string& needle) const {
+        for (const auto& hset : headers) {
+            for (const auto& h : hset) if (h.find(needle) != std::string::npos) return true;
+        }
+        return false;
+    }
+};
+
+std::string join_headers(const std::vector<std::string>& hs) {
+    std::string out;
+    for (const auto& h : hs) out += h + "\n";
+    return out;
+}
+
+} // namespace
+
+AI_TEST(CryptoHmacSha256KnownVector) {
+    std::vector<uint8_t> key{'k', 'e', 'y'};
+    std::string data = "The quick brown fox jumps over the lazy dog";
+    auto mac = crypto::hmac_sha256(key, std::vector<uint8_t>(data.begin(), data.end()));
+    std::string hex;
+    for (auto b : mac) {
+        char buf[3];
+        std::snprintf(buf, sizeof(buf), "%02x", b);
+        hex += buf;
+    }
+    ASSERT_STREQ(hex.c_str(), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
+}
+
+AI_TEST(CryptoPbkdf2KnownVector) {
+    auto out = crypto::pbkdf2_sha256(std::vector<uint8_t>{'p','a','s','s','w','o','r','d'},
+                                     std::vector<uint8_t>{'s','a','l','t'}, 1, 32);
+    std::string hex;
+    for (auto b : out) {
+        char buf[3];
+        std::snprintf(buf, sizeof(buf), "%02x", b);
+        hex += buf;
+    }
+    ASSERT_STREQ(hex.c_str(), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+}
+
+AI_TEST(CryptoTamperDetection) {
+    std::string key = "AIzaSyVerySecretKeyValue123456";
+    std::string encrypted = crypto::encrypt_key(key);
+    ASSERT_TRUE(utils::starts_with(encrypted, "enc:v2:"));
+    auto raw = crypto::base64_decode(encrypted.substr(7));
+    ASSERT_TRUE(raw.size() > 20);
+    raw[raw.size() / 2] ^= 0x01;
+    std::string tampered = "enc:v2:" + crypto::base64_encode(raw);
+    ASSERT_STREQ(crypto::decrypt_key(tampered).c_str(), "");
+}
+
+AI_TEST(CryptoRandomSaltAndNonce) {
+    std::string a = crypto::encrypt_key("same-plaintext");
+    std::string b = crypto::encrypt_key("same-plaintext");
+    ASSERT_TRUE(a != b);
+    ASSERT_STREQ(crypto::decrypt_key(a).c_str(), "same-plaintext");
+    ASSERT_STREQ(crypto::decrypt_key(b).c_str(), "same-plaintext");
+}
+
+AI_TEST(CryptoV1BackwardCompatibility) {
+    std::string plaintext = "sk-legacy-1234567890";
+    std::vector<uint8_t> nonce{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    auto machine_key = crypto::get_machine_key();
+
+    std::string seed(machine_key.begin(), machine_key.end());
+    seed.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
+    uint32_t counter = 0;
+    seed.append(reinterpret_cast<const char*>(&counter), sizeof(counter));
+    auto block = crypto::sha256_bytes(seed);
+
+    std::vector<uint8_t> payload = nonce;
+    for (size_t i = 0; i < plaintext.size(); ++i) {
+        payload.push_back(static_cast<uint8_t>(plaintext[i] ^ block[i % block.size()]));
+    }
+    std::string legacy = "enc:v1:" + crypto::base64_encode(payload);
+    ASSERT_STREQ(crypto::decrypt_key(legacy).c_str(), plaintext.c_str());
+    std::string upgraded = crypto::upgrade_encryption(legacy);
+    ASSERT_TRUE(utils::starts_with(upgraded, "enc:v2:"));
+    ASSERT_STREQ(crypto::decrypt_key(upgraded).c_str(), plaintext.c_str());
+}
+
+AI_TEST(CryptoBase64RejectsGarbage) {
+    ASSERT_TRUE(crypto::base64_decode("not!base64").empty());
+    ASSERT_TRUE(crypto::base64_decode("abc").empty());
+    ASSERT_TRUE(crypto::base64_decode("====").empty());
+}
+
+AI_TEST(JsonRejectsTrailingInput) {
+    std::string err;
+    Json::parse(R"({"a":1} trailing)", err);
+    ASSERT_FALSE(err.empty());
+    std::string err2;
+    Json::parse("trueX", err2);
+    ASSERT_FALSE(err2.empty());
+}
+
+AI_TEST(JsonSurrogatePairs) {
+    std::string err;
+    Json parsed = Json::parse(R"("\uD83D\uDE00")", err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_EQ(parsed.as_string().size(), 4);
+    ASSERT_EQ(static_cast<unsigned char>(parsed.as_string()[0]), 0xF0);
+    std::string err2;
+    Json reparsed = Json::parse(parsed.dump(), err2);
+    ASSERT_TRUE(err2.empty());
+    ASSERT_STREQ(reparsed.as_string().c_str(), parsed.as_string().c_str());
+
+    std::string err3;
+    Json::parse(R"("\uD83D")", err3);
+    ASSERT_FALSE(err3.empty());
+}
+
+AI_TEST(JsonStrictNumbersAndEscapes) {
+    for (const char* bad : {"+1", "01", "1.2.3", "1e++2", "nan", "[1,]", R"("\q")", R"("\u12ZZ")"}) {
+        std::string err;
+        Json::parse(bad, err);
+        ASSERT_FALSE(err.empty());
+    }
+    std::string err;
+    Json n = Json::parse("0.123456789012345", err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_NEAR(n.as_number(), 0.123456789012345, 1e-15);
+    ASSERT_STREQ(n.dump().c_str(), "0.123456789012345");
+}
+
+AI_TEST(JsonRejectsDuplicateKeysAndDeepNesting) {
+    std::string err;
+    Json::parse(R"({"a":1,"a":2})", err);
+    ASSERT_FALSE(err.empty());
+    std::string deep = std::string(300, '[') + "0" + std::string(300, ']');
+    std::string err2;
+    Json::parse(deep, err2);
+    ASSERT_FALSE(err2.empty());
+}
+
+AI_TEST(CliRejectsUnknownOptionAndBadTemperature) {
+    const char* argv_unknown[] = {"ai", "--typo", "hello"};
+    CliArgs unknown = CliParser::parse(3, const_cast<char**>(argv_unknown));
+    ASSERT_EQ(static_cast<int>(unknown.mode), static_cast<int>(CliMode::Error));
+    ASSERT_FALSE(unknown.error_message.empty());
+
+    const char* argv_bad[] = {"ai", "-t", "abc", "hi"};
+    CliArgs bad = CliParser::parse(4, const_cast<char**>(argv_bad));
+    ASSERT_EQ(static_cast<int>(bad.mode), static_cast<int>(CliMode::Error));
+
+    const char* argv_neg[] = {"ai", "-t", "-1", "hi"};
+    CliArgs neg = CliParser::parse(4, const_cast<char**>(argv_neg));
+    ASSERT_EQ(static_cast<int>(neg.mode), static_cast<int>(CliMode::Error));
+}
+
+AI_TEST(CliEndOfOptionsAndExtraFlags) {
+    const char* argv_dash[] = {"ai", "--", "-5", "degrees"};
+    CliArgs dash = CliParser::parse(4, const_cast<char**>(argv_dash));
+    ASSERT_EQ(static_cast<int>(dash.mode), static_cast<int>(CliMode::Query));
+    ASSERT_STREQ(dash.query.c_str(), "-5 degrees");
+
+    const char* argv_file[] = {"ai", "--file", "notes.txt", "--timeout", "45", "summarize"};
+    CliArgs file = CliParser::parse(6, const_cast<char**>(argv_file));
+    ASSERT_STREQ(file.file_path.c_str(), "notes.txt");
+    ASSERT_EQ(file.timeout_sec, 45);
+    ASSERT_STREQ(file.query.c_str(), "summarize");
+
+    const char* argv_comp[] = {"ai", "--completion", "bash"};
+    CliArgs comp = CliParser::parse(3, const_cast<char**>(argv_comp));
+    ASSERT_EQ(static_cast<int>(comp.mode), static_cast<int>(CliMode::Completion));
+}
+
+AI_TEST(SessionJsonRoundtrip) {
+    ChatSession session("Be terse.");
+    session.add_user_message("hello");
+    session.add_assistant_message("hi");
+    std::string err;
+    ChatSession restored = ChatSession::from_json(session.to_json(), err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_STREQ(restored.get_system_prompt().c_str(), "Be terse.");
+    ASSERT_EQ(restored.size(), 2);
+    ASSERT_STREQ(restored.get_messages()[0].content.c_str(), "hello");
+    ASSERT_STREQ(restored.get_messages()[1].content.c_str(), "hi");
+}
+
+AI_TEST(GeminiKeyMovesToHeader) {
+    auto p = ProviderFactory::create("google");
+    std::string endpoint = p->get_endpoint("gemini-2.5-flash", "AIzaSySecret123", true);
+    ASSERT_TRUE(endpoint.find("AIzaSySecret123") == std::string::npos);
+    ASSERT_TRUE(endpoint.find("streamGenerateContent") != std::string::npos);
+    std::string headers = join_headers(p->get_headers("AIzaSySecret123"));
+    ASSERT_TRUE(headers.find("x-goog-api-key: AIzaSySecret123") != std::string::npos);
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.response.body = R"({"models":[]})";
+    p->list_models(mock, "AIzaSySecret123");
+    ASSERT_EQ(mock.urls.size(), 1);
+    ASSERT_TRUE(mock.urls[0].find("AIzaSySecret123") == std::string::npos);
+    ASSERT_TRUE(mock.saw_header("x-goog-api-key: AIzaSySecret123"));
+}
+
+AI_TEST(GeminiConcatenatesTextParts) {
+    auto p = ProviderFactory::create("google");
+    std::string response = R"({"candidates":[{"content":{"parts":[
+        {"text":"Hello "},{"thought":true,"text":"internal"},{"text":"world"}]}}]})";
+    ASSERT_STREQ(p->extract_response_text(response).c_str(), "Hello world");
+}
+
+AI_TEST(AnthropicConcatenatesTextBlocks) {
+    auto p = ProviderFactory::create("anthropic");
+    std::string response = R"({"content":[{"type":"text","text":"One "},{"type":"text","text":"Two"}]})";
+    ASSERT_STREQ(p->extract_response_text(response).c_str(), "One Two");
+}
+
+AI_TEST(AnthropicResetsUsageBetweenStreams) {
+    auto p = ProviderFactory::create("anthropic");
+    std::string sse1 = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\n"
+                       "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
+    std::string sse2 = "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n";
+    std::string buffer1, buffer2;
+    UsageInfo first, second;
+    p->process_stream_chunk(sse1, buffer1, nullptr, [&](const UsageInfo& u) { first = u; });
+    p->reset_stream_state();
+    p->process_stream_chunk(sse2, buffer2, nullptr, [&](const UsageInfo& u) { second = u; });
+    ASSERT_EQ(first.prompt_tokens, 10);
+    ASSERT_EQ(first.completion_tokens, 5);
+    ASSERT_EQ(second.prompt_tokens, 0);
+    ASSERT_EQ(second.completion_tokens, 7);
+}
+
+AI_TEST(OpenAIReasoningModelOmitsTemperature) {
+    auto p = ProviderFactory::create("openai");
+    ChatSession session;
+    session.add_user_message("hi");
+    RequestOptions opt;
+    opt.model = "o3-mini";
+    opt.stream = false;
+    std::string err;
+    Json body = Json::parse(p->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_FALSE(body.has("temperature"));
+    opt.model = "gpt-4o-mini";
+    body = Json::parse(p->build_request_body(session, opt), err);
+    ASSERT_TRUE(body.has("temperature"));
+}
+
+AI_TEST(QuotaAllUsesDecryptedKeys) {
+    std::string path = "/tmp/ai_test_quota_all.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("google", "AIzaSyQuotaAllTestKey");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.response.body = R"({"models":[{"name":"models/gemini-2.5-flash"}]})";
+    QueryRunner::check_provider_quota(cm, mock, "all");
+
+    std::string all_headers = join_headers(mock.headers.size() ? mock.headers[0] : std::vector<std::string>{});
+    ASSERT_TRUE(all_headers.find("enc:v") == std::string::npos);
+    ASSERT_TRUE(mock.saw_header("x-goog-api-key: AIzaSyQuotaAllTestKey"));
+}
+
+AI_TEST(RedactionAndSseLineSplitting) {
+    std::string redacted = utils::redact_secrets("https://x/y?key=SUPERSECRET&model=a");
+    ASSERT_TRUE(redacted.find("SUPERSECRET") == std::string::npos);
+    ASSERT_TRUE(redacted.find("key=***") != std::string::npos);
+
+    std::string buffer = "data: first\r\ndata: second\r\n";
+    std::string line;
+    ASSERT_TRUE(utils::next_sse_line(buffer, line));
+    ASSERT_STREQ(line.c_str(), "data: first");
+    ASSERT_TRUE(utils::next_sse_line(buffer, line));
+    ASSERT_STREQ(line.c_str(), "data: second");
+    ASSERT_FALSE(utils::next_sse_line(buffer, line));
+}

@@ -10,10 +10,10 @@ std::unique_ptr<LLMProvider> ProviderFactory::create(const std::string& raw_name
     std::string name = utils::to_lower(utils::trim(raw_name));
 
     if (name == "google" || name == "gemini") {
-        return std::make_unique<GoogleGeminiProvider>();
+        return std::make_unique<GoogleGeminiProvider>(custom_endpoint.value_or("https://generativelanguage.googleapis.com/v1beta"));
     }
     if (name == "anthropic" || name == "claude") {
-        return std::make_unique<AnthropicProvider>();
+        return std::make_unique<AnthropicProvider>(custom_endpoint.value_or("https://api.anthropic.com/v1"));
     }
     if (name == "groq") {
         std::string url = custom_endpoint.value_or("https://api.groq.com/openai/v1");
@@ -27,13 +27,22 @@ std::unique_ptr<LLMProvider> ProviderFactory::create(const std::string& raw_name
         std::string url = custom_endpoint.value_or("http://localhost:11434/v1");
         return std::make_unique<OpenAIProvider>("ollama", "llama3.2", url);
     }
-    // Default to OpenAI / OpenAI-compatible
-    std::string url = custom_endpoint.value_or("https://api.openai.com/v1");
-    return std::make_unique<OpenAIProvider>(name.empty() ? "openai" : name, "gpt-4o-mini", url);
+    if (name == "openrouter") {
+        std::string url = custom_endpoint.value_or("https://openrouter.ai/api/v1");
+        return std::make_unique<OpenAIProvider>("openrouter", "openai/gpt-4o-mini", url);
+    }
+    if (name == "openai" || name == "custom") {
+        std::string url = custom_endpoint.value_or("https://api.openai.com/v1");
+        return std::make_unique<OpenAIProvider>(name, "gpt-4o-mini", url);
+    }
+    if (custom_endpoint) {
+        return std::make_unique<OpenAIProvider>(name, "default", *custom_endpoint);
+    }
+    return nullptr;
 }
 
 std::vector<std::string> ProviderFactory::get_supported_providers() {
-    return {"google", "openai", "anthropic", "groq", "deepseek", "ollama", "custom"};
+    return {"google", "openai", "anthropic", "groq", "deepseek", "ollama", "openrouter", "custom"};
 }
 
 } // namespace ai

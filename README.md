@@ -1,335 +1,147 @@
-# `ai` - Dependency-Free C++ Cloud LLM Terminal Client
+# `ai` — Dependency-Free C++17 Cloud LLM Terminal Client
 
-A lightweight, ultra-fast, dependency-free CLI client written in modern C++17 to interact with cloud Large Language Models directly from your terminal.
+A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Single queries, shell pipelines, and multi-turn chat across providers, with token streaming, encrypted-on-disk keys, and no runtime dependencies beyond `libcurl`.
 
 ---
 
 ## Features
 
-- **Zero External Package Dependencies**: Compiles cleanly on Linux, macOS, Android/Termux, BSD, and Windows using standard C++17 and system `libcurl`. Includes a built-in RFC-8259 JSON parser/serializer.
-- **Secure Encrypted API Key Storage**:
-  - Automatically encrypts all API keys using hardware/user-bound key derivation and stream encryption (`enc:v1:...`).
-  - Stored in `~/.config/ai/config.json` with strict `0600` permissions.
-  - Transparent in-memory decryption when executing requests.
-- **Bare Flag Inspection & Configuration**:
-  - `ai -p` or `ai --provider`: Lists all supported providers and highlights the active default.
-  - `ai -m` or `ai --model`: Lists all available models for the current default provider.
-  - `ai -p google -m`: Lists all models for Google.
-  - `ai -s` or `ai --system`: Displays the currently configured system prompt.
-  - `ai -s "<prompt>"`: Persistently saves the default system prompt to `~/.config/ai/config.json`.
-  - `ai -t` or `ai --temperature`: Displays the currently configured default temperature.
-  - `ai -t <val>`: Persistently saves the default temperature to `~/.config/ai/config.json`.
-- **Multi-Cloud Provider Support**:
-  - **Google Gemini** (`gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-2.5-flash-lite`, etc.)
-  - **OpenAI** (`gpt-4o-mini`, `gpt-4o`, `o3-mini`, etc.)
-  - **Anthropic Claude** (`claude-3-5-haiku-20241022`, `claude-3-7-sonnet-20250219`, etc.)
-  - **Groq** (`llama-3.3-70b-versatile`, etc.)
-  - **DeepSeek** (`deepseek-chat`, `deepseek-reasoner`)
-  - **Ollama** (`llama3.2`, `mistral`, local models)
-  - Custom OpenAI-compatible REST endpoints
-- **Token Usage & Cache Tracking (`-u`, `--usage`)**:
-  - Displays prompt tokens, cached prompt tokens, completion tokens, and total tokens in real-time.
-  - Interactive REPL support (`/usage [on|off]` or bare `/usage` to view session total metrics).
-- **Account Quota & Credit Balance Checking (`-q`, `--quota`, `--balance`)**:
-  - Direct API balance queries for providers with exposed billing endpoints (e.g. **DeepSeek** balance & top-ups, **OpenRouter** credits & usage).
-  - Rate limit, plan verification, and direct console URLs for Google AI Studio, Anthropic Claude, OpenAI, and Groq.
-  - Check all configured keys at once with `ai -q all`.
-  - In-session balance check in interactive chat using `/quota` or `/balance`.
-- **Modes of Operation**:
-  - **Single Query Mode**: Quick one-off terminal queries.
-  - **Continuous Interactive Chat (REPL)**: Multi-turn conversations maintaining conversation context history.
-  - **Shell Pipeline Integration**: Pipe files, command outputs, and logs directly into your prompts (`cat file | ai "query"`).
-- **Real-Time Token Streaming**: Immediate token-by-token output with Server-Sent Events (SSE).
+- **Zero third-party C++ libraries**: C++17 + system `libcurl`; built-in RFC-8259 JSON parser/serializer, SHA-256/HMAC/PBKDF2 and Base64.
+- **Encrypted key storage**: keys are stored as `enc:v2:...` using PBKDF2-HMAC-SHA256 with a random per-record salt, an authenticated encrypt-then-MAC stream cipher, and strict base64 validation. Legacy `enc:v1:` records are read and upgraded automatically. File mode is `0600`. Environment variables are supported and take over when a stored key is unusable.
+  - Note: without an OS keyring this is *at-rest obfuscation bound to the machine*, not protection against a local attacker with your user privileges. For high-value keys prefer environment variables injected by a secret manager.
+- **Secrets never leak into URLs or logs**: Gemini keys go in the `x-goog-api-key` header; auth headers and key material are redacted from errors; redirects are disabled so credentials cannot be forwarded to another host.
+- **Strict, safe parsing**: full-input JSON validation, surrogate-pair decoding, depth limits, strict CLI flag validation with `--` support, bounded stdin/file input.
+- **Multi-provider**: Google Gemini, OpenAI, Anthropic Claude, Groq, DeepSeek, OpenRouter, Ollama, and any OpenAI-compatible endpoint.
+- **Bare flag inspection**: `ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -q`.
+- **Token usage** (`-u`): prompt/completion/cached/total counts in single queries and REPL (`/usage [on|off]`).
+- **Quota & balance** (`-q`, `--balance`): live DeepSeek balance, OpenRouter credits, key verification for Gemini/OpenAI/Anthropic/Groq, `ai -q all`.
+- **REPL extras**: `/models`, `/model`, `/provider`, `/system`, `/file`, `/usage`, `/quota`, `/save`, `/load`, `/history`, `/clear`, `/help`.
+- **Named sessions**: `ai --session work` resumes automatically; sessions are stored encrypted in `~/.config/ai/sessions/`.
+- **File input**: `--file path` or `/file path` attaches a size-limited text file to a prompt.
+- **Shell completions**: `ai --completion bash|zsh|fish`.
+- **Script-friendly**: `--raw`, `--no-stream`, `--timeout`, correct non-zero exit codes on failures.
 
 ---
 
-## Installation & Build
+## Build & Install
 
-### Automatic OS-Aware Build & Global Install
-Run `./build.sh` to automatically detect your OS, verify C++17 compiler, run the test suite, and install `ai` to your global PATH:
 ```bash
-./build.sh
-```
-
-Or build manually using `make`:
-```bash
-make
-make test
-```
-
----
-
-## Bare Flag Quick Inspection & Configuration
-
-### 1. System Prompt (`-s`)
-```bash
-# View currently configured system prompt
-ai -s
+./build.sh                 # detect deps, build, run tests, install once to a writable bin dir
 # or
-ai --system
+make -j4 && make test && make install
+```
 
-# Persistently store a new default system prompt in ~/.config/ai/config.json
-ai -s "Omit conversational filler."
+Debian/Ubuntu: `sudo apt install g++ make libcurl4-openssl-dev`.
+macOS: `xcode-select --install && brew install curl`.
+Termux: `pkg install clang make libcurl`.
 
-# All future queries automatically use this prompt:
+`build.sh` uses `pkg-config`/`curl-config` when available so custom libcurl prefixes work. Set `FORCE=1 ./build.sh` to overwrite an existing `ai` binary.
+
+---
+
+## Quick Reference
+
+```bash
+# Single query (default provider/model)
 ai "What is the capital of France?"
-# Output: Paris
 
-# One-off override for a single query (does not change the default in config):
-ai -s "You are a poet." "What is 2+2?"
+# Choose provider/model, one-off system prompt and temperature
+ai -p google -m gemini-flash-lite-latest -s "Be terse." -t 0.2 "Explain eBPF"
+
+# Pipe a file or command output
+cat main.cpp | ai "Review this code"
+git diff | ai "Write a commit message"
+
+# Attach a file explicitly (max 256 KiB, text only)
+ai --file notes.txt "Summarize this"
+
+# Usage stats, no streaming, fixed timeout
+ai -u --no-stream --timeout 30 "Explain gravity"
+
+# Interactive chat with a resumable session
+ai --session work
+ai --session work -p openai -m gpt-4o-mini
 ```
 
----
+### Inspection flags
 
-### 2. Temperature (`-t`)
 ```bash
-# View currently configured temperature
-ai -t
-# or
-ai --temperature
-
-# Persistently store a new default temperature in ~/.config/ai/config.json
-ai -t 0.3
-
-# One-off override for a single query:
-ai -t 0.9 "Brainstorm 3 creative startup names"
+ai -p                      # list providers, highlight default
+ai -m                      # list live models for default provider
+ai -p openai -m            # list OpenAI models
+ai -s                      # show default system prompt
+ai -s "Omit filler."       # persist a new default system prompt
+ai -t                      # show temperature
+ai -t 0.3                  # persist a new temperature (0..2)
+ai -q                      # quota/balance for default provider
+ai -q all                  # check every provider with a configured key
 ```
 
----
+### Configuration
 
-### 3. Providers (`-p`) & Models (`-m`)
 ```bash
-# List supported providers and view active default
-ai -p
-
-# List models for default provider
-ai -m
-
-# List models for a specific provider
-ai -p google -m
-ai -p openai -m
-```
-
----
-
-### 4. Account Quota, Credits & Balance (`-q`, `--quota`, `--balance`)
-```bash
-# Check quota / balance for the default active provider
-ai -q
-
-# Check quota / balance for a specific provider
-ai -q deepseek
-ai --quota openrouter
-ai --balance google
-ai -q anthropic
-
-# Check quota and account status for all configured providers
-ai -q all
-```
-
----
-
-### 5. Token Usage Statistics (`-u`, `--usage`)
-```bash
-# Include token usage in single queries
-ai -u "Explain gravity in simple terms"
-
-# Use with any provider or model
-ai -p anthropic -u "Write a python regex"
-```
-
----
-
-## Configuration & Key Management
-
-### 1. Setting API Keys (Automatically Encrypted)
-API keys are securely encrypted before being written to disk:
-```bash
-# Google Gemini
-ai --set api "AIzaSy..." "google"
-
-# OpenAI
-ai --set api "sk-proj-..." "openai"
-
-# Anthropic Claude
-ai --set api "sk-ant-..." "anthropic"
-
-# Groq
-ai --set api "gsk_..." "groq"
-
-# DeepSeek
-ai --set api "sk-..." "deepseek"
-```
-
-### 2. Changing Defaults
-```bash
-# Set default model for a provider
-ai --set model gemini-3.6-flash google
-ai --set model gpt-4o openai
-
-# Set default provider (used when no -p flag is passed)
+ai --set api "AIza..." google
+ai --set api "sk-proj-..." openai
+ai --set model gemini-flash-lite-latest google
 ai --set provider google
-ai --set provider openai
-
-# Set default system prompt
 ai --set system "Be concise and clear."
-
-# Set default temperature
 ai --set temp 0.5
-```
+ai --set endpoint "http://localhost:11434/v1" ollama
 
-### 3. Listing & Deleting Configuration
-```bash
-# List all configuration settings
-ai --list
-
-# Delete an API key
-ai --del api "openai"
-
-# Clear default system prompt
+ai --list                  # keys are never printed
+ai --del api openai
 ai --del system
+ai --del endpoint ollama
 ```
 
----
+Environment fallbacks: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`.
 
-## Usage & Examples
-
-### 1. Single Query Mode
-
-Ask questions directly from your terminal:
-```bash
-# Using default provider, model, and system prompt
-ai "What is the capital of France?"
-
-# Specify a provider
-ai -p openai "Explain quantum computing in 2 sentences"
-
-# Specify a provider and specific model
-ai -p google -m gemini-3.6-flash "What is 15 * 12?"
-ai -p anthropic -m claude-3-5-haiku-20241022 "Write a python function to reverse a linked list"
-
-# Provide a one-off system prompt
-ai -s "You are a Linux kernel engineer. Be concise." "Why is eBPF useful?"
-
-# Adjust sampling temperature (0.0 to 2.0)
-ai -t 0.2 "Solve this math problem: 24 * 17"
-```
-
----
-
-### 2. Stdin Piping & Shell Scripting
-
-Pipe files, scripts, logs, or command outputs into `ai`:
+### Shell completion
 
 ```bash
-# Code review
-cat src/main.cpp | ai "Review this C++ code for potential memory leaks"
-
-# Log analysis
-ai "What caused this error?" < /var/log/syslog
-
-# Command output explanation
-git diff | ai "Generate a concise git commit message for these changes"
-
-# Disable streaming or ANSI colors for scripting
-ai --no-stream --raw "List 5 prime numbers separated by commas"
+ai --completion bash > ~/.local/share/bash-completion/completions/ai
+ai --completion zsh  > ~/.zfunc/_ai
+ai --completion fish > ~/.config/fish/completions/ai.fish
 ```
 
 ---
 
-### 3. Continuous Multi-Turn Interactive Chat (REPL)
+## All Flags
 
-Start an interactive session:
-```bash
-ai
-# or
-ai --chat
-# or with specific provider/model
-ai -p openai -m gpt-4o --chat
-```
-
-**Interactive REPL Session Example:**
-```text
-🤖 AI Terminal Assistant (Provider: google | Model: gemini-3.6-flash)
-Type your message. Commands: /clear, /models, /model <name>, /provider <name>, /system <prompt>, /usage [on|off], /quota, /history, /help, quit.
-
-> What is the capital of France?
-Paris
-
-> /usage on
-✓ Real-time token usage display enabled.
-
-> What is the distance between Paris and London in kilometers?
-The distance between Paris and London is approximately 344 kilometers (214 miles) in a straight line.
-[Usage] Prompt: 18 tokens | Completion: 24 tokens | Total: 42 tokens
-
-> /quota
-Checking quota / balance for google...
-=== Quota & Balance: google ===
-Status        : Active
-Information   : Standard API key verified. Gemini uses rate-limit quotas (e.g. 15 RPM / 1M TPM on Free Tier, pay-as-you-go on Blaze).
-Console URL   : https://aistudio.google.com/app/plan_information
-
-> /models
-Fetching models for google...
-  * gemini-3.6-flash (active)
-  - gemini-3.7-flash
-  - gemini-3.5-flash
-
-> /model gemini-3.7-flash
-✓ Switched model to: gemini-3.7-flash
-
-> /clear
-✓ Conversation history cleared.
-
-> quit
-Goodbye!
-```
+| Flag | Short | Description |
+| --- | --- | --- |
+| `--provider [name]` | `-p` | Select provider or list providers |
+| `--model [name]` | `-m` | Select model or list remote models |
+| `--models [provider]` | | Fetch remote model list |
+| `--system [prompt]` | `-s` | Show or persist system prompt |
+| `--temperature [val]` | `-t` | Show or persist temperature (0..2) |
+| `--usage` | `-u` | Show token usage |
+| `--quota [provider]` | `-q` | Quota / balance (`all` for every key) |
+| `--balance [provider]` | | Alias for `--quota` |
+| `--chat` | `-c` | Force interactive chat |
+| `--no-stream` | | Disable streaming |
+| `--file <path>` | | Attach a text file |
+| `--session <name>` | | Resume/named chat session |
+| `--timeout <sec>` | | Request timeout override |
+| `--completion <shell>` | | Print completion script |
+| `--list` | `-l` | Show configuration |
+| `--set` / `--del` | | Change configuration |
+| `--raw`, `--no-color` | | Disable ANSI colors |
+| `--` | | End of options |
+| `--help` / `--version` | `-h` / `-v` | Help / version |
 
 ---
 
-## All Command-Line Flags
-
-| Flag | Short | Description | Example |
-| :--- | :--- | :--- | :--- |
-| `-s [prompt]`, `--system [prompt]` | `-s` | Show prompt (if empty), set default (no query), or use one-off (with query) | `ai -s` or `ai -s "Omit filler."` |
-| `-t [val]`, `--temperature [val]` | `-t` | Show temp (if empty), set default (no query), or use one-off (with query) | `ai -t` or `ai -t 0.3` |
-| `-u`, `--usage` | `-u` | Display API token usage statistics (prompt, completion, total, cached) | `ai -u "hello"` or `ai --usage` |
-| `-q [prov]`, `--quota`, `--balance` | `-q` | Check account quota, remaining credits & billing status | `ai -q`, `ai --quota deepseek`, `ai -q all` |
-| `-p [name]`, `--provider [name]` | `-p` | Select provider, or **list providers** if name omitted | `ai -p` or `ai -p google "hi"` |
-| `-m [name]`, `--model [name]` | `-m` | Select model, or **list models** if name omitted | `ai -m` or `ai -p google -m` |
-| `--models [provider]` | | Fetch and list available models from provider API | `ai --models google` |
-| `--chat` | `-c` | Start interactive multi-turn REPL chat | `ai -c` |
-| `--no-stream` | | Disable real-time token streaming | `ai --no-stream "hello"` |
-| `--raw`, `--no-color`| | Disable ANSI terminal colors (useful for pipelines) | `ai --raw "hello"` |
-| `--set <args...>` | | Configure settings (`api`, `model`, `provider`, `system`, `temp`) | `ai --set system "Be brief."` |
-| `--del <args...>` | | Remove settings (`api`, `system`) | `ai --del system` |
-| `--list` | `-l` | Display current configuration and keys | `ai --list` |
-| `--help` | `-h` | Display help screen | `ai --help` |
-| `--version` | `-v` | Display version information | `ai --version` |
-
----
-
-## Running Automated Tests
+## Testing
 
 ```bash
-make test
+make test        # 59 unit tests
 ```
 
-Test coverage (39 unit tests):
-- Self-contained SHA-256 and Base64 cryptographic routines
-- AES/ChaCha stream cipher key encryption & decryption with machine-binding
-- Encrypted configuration persistence & transparent decryption
-- System prompt and temperature persistence and bare flag handling
-- Bare flag parsing (`ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -u`, `ai -q`, `ai --quota`)
-- Remote model listing JSON decoding across Google Gemini, OpenAI, and Anthropic
-- Provider quota & credit balance query decoders (DeepSeek, OpenRouter, Gemini, OpenAI, Anthropic)
-- Multi-turn chat session history tracking
-- Gemini, OpenAI, and Anthropic request payload construction & response extraction
-- Real-time Server-Sent Events (SSE) streaming token chunk decoders
-- Token usage extraction & streaming token counters across Gemini, OpenAI, and Anthropic
+Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling, session persistence, provider payload/usage/SSE decoding, key-in-header enforcement, redaction, and `-q all` decryption.
 
 ---
 
 ## License
-MIT License
+
+MIT

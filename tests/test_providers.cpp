@@ -21,7 +21,7 @@ public:
 AI_TEST(ProviderFactoryCreation) {
     auto p_gemini = ProviderFactory::create("google");
     ASSERT_STREQ(p_gemini->get_name().c_str(), "google");
-    ASSERT_STREQ(p_gemini->get_default_model().c_str(), "gemini-3.6-flash");
+    ASSERT_STREQ(p_gemini->get_default_model().c_str(), "gemini-flash-lite-latest");
 
     auto p_openai = ProviderFactory::create("openai");
     ASSERT_STREQ(p_openai->get_name().c_str(), "openai");

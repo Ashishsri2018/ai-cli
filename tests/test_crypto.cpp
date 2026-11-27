@@ -65,7 +65,7 @@ AI_TEST(ConfigEncryptedStorage) {
     std::string raw_json;
     ASSERT_TRUE(utils::read_file(path, raw_json));
     ASSERT_TRUE(raw_json.find("sk-proj-secret-key-123") == std::string::npos);
-    ASSERT_TRUE(raw_json.find("enc:v1:") != std::string::npos);
+    ASSERT_TRUE(raw_json.find("enc:v2:") != std::string::npos);
 
     // Read back via ConfigManager to verify transparent decryption
     ConfigManager cm2(path);

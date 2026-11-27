@@ -1,5 +1,5 @@
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2 -Iinclude
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2 -Iinclude -MMD -MP
 LDFLAGS ?= -lcurl
 
 PREFIX ?= /usr/local
@@ -33,7 +33,8 @@ TEST_SRCS = tests/test_main.cpp \
             tests/test_session.cpp \
             tests/test_providers.cpp \
             tests/test_cli.cpp \
-            tests/test_crypto.cpp
+            tests/test_crypto.cpp \
+            tests/test_regressions.cpp
 
 OBJS = $(SRCS:.cpp=.o)
 MAIN_OBJ = $(MAIN_SRC:.cpp=.o)
@@ -62,5 +63,8 @@ $(TEST_TARGET): $(OBJS) $(TEST_OBJS)
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 
+DEPS = $(OBJS:.o=.d) $(MAIN_OBJ:.o=.d) $(TEST_OBJS:.o=.d)
+-include $(DEPS)
+
 clean:
-	rm -f $(OBJS) $(MAIN_OBJ) $(TEST_OBJS) $(TARGET) $(TEST_TARGET)
+	rm -f $(OBJS) $(MAIN_OBJ) $(TEST_OBJS) $(DEPS) $(TARGET) $(TEST_TARGET)

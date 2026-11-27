@@ -44,11 +44,15 @@ public:
     double get_temperature() const;
 
     const Config& get_config() const { return config_; }
+    bool load_ok() const { return load_ok_; }
+    const std::string& load_error() const { return load_error_; }
     static std::string normalize_provider(const std::string& provider);
 
 private:
     std::string config_path_;
     Config config_;
+    bool load_ok_{true};
+    std::string load_error_;
     void init_defaults();
 };
 

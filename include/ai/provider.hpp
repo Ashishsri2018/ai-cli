@@ -22,6 +22,7 @@ public:
     virtual std::string extract_response_text(const std::string& response_json) const = 0;
     virtual UsageInfo extract_usage(const std::string& /*response_json*/) const { return UsageInfo{}; }
     virtual void process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer, StreamCallback callback, UsageCallback usage_callback = nullptr) = 0;
+    virtual void reset_stream_state() {}
     virtual std::vector<std::string> list_models(IHttpClient& client, const std::string& api_key) = 0;
     virtual QuotaInfo check_quota(IHttpClient& /*client*/, const std::string& /*api_key*/) {
         QuotaInfo q;

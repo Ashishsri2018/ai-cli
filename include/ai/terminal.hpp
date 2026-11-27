@@ -34,5 +34,6 @@ void print_usage(const UsageInfo& usage);
 void print_quota(const QuotaInfo& quota);
 void print_help();
 void print_version();
+void print_completion(const std::string& shell);
 
 } // namespace ai::term

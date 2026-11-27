@@ -11,13 +11,17 @@ namespace ai {
 
 class ReplSession {
 public:
-    ReplSession(ConfigManager& config_mgr, IHttpClient& http_client, RequestOptions options);
+    ReplSession(ConfigManager& config_mgr, IHttpClient& http_client, RequestOptions options,
+                std::string session_name = "", int timeout_sec = 0);
     void run();
 
 private:
     bool handle_command(const std::string& input);
     void send_turn(const std::string& user_input);
     bool check_and_update_provider();
+    std::string session_path() const;
+    bool save_session(const std::string& name) const;
+    bool load_session(const std::string& name);
 
     ConfigManager& config_mgr_;
     IHttpClient& http_client_;
@@ -27,6 +31,9 @@ private:
     ChatSession session_;
     UsageInfo session_total_usage_;
     UsageInfo last_turn_usage_;
+    std::string session_name_;
+    std::string pending_file_;
+    int timeout_sec_{0};
 };
 
 } // namespace ai

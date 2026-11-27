@@ -2,6 +2,7 @@
 #include "ai/provider.hpp"
 #include "ai/terminal.hpp"
 #include <iostream>
+#include <algorithm>
 
 namespace ai {
 
@@ -56,18 +57,28 @@ void QueryRunner::list_supported_providers(const ConfigManager& cm) {
 
 void QueryRunner::check_provider_quota(ConfigManager& cm, IHttpClient& http_client, const std::string& provider_arg) {
     if (provider_arg == "all") {
-        const auto& keys = cm.get_config().api_keys;
-        if (keys.empty()) {
+        std::vector<std::string> providers;
+        for (const auto& [prov, key] : cm.get_config().api_keys) {
+            if (!key.empty()) providers.push_back(prov);
+        }
+        for (const auto& prov : ProviderFactory::get_supported_providers()) {
+            if (prov == "custom" || prov == "ollama") continue;
+            if (cm.get_api_key(prov) && std::find(providers.begin(), providers.end(), prov) == providers.end()) {
+                providers.push_back(prov);
+            }
+        }
+        if (providers.empty()) {
             term::print_error("No providers configured with API keys. Set a key via: ai --set api <key> <provider>");
             return;
         }
-        for (const auto& [prov, key] : keys) {
+        for (const auto& prov : providers) {
+            std::string key = cm.get_api_key(prov).value_or("");
             auto custom_endpoint = cm.get_custom_endpoint(prov);
             auto provider = ProviderFactory::create(prov, custom_endpoint);
-            if (provider) {
-                QuotaInfo q = provider->check_quota(http_client, key);
-                term::print_quota(q);
-            }
+            if (!provider) continue;
+            term::print_info("Checking " + prov + "...");
+            QuotaInfo q = provider->check_quota(http_client, key);
+            term::print_quota(q);
         }
         return;
     }

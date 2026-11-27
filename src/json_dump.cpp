@@ -1,6 +1,8 @@
 #include "ai/json.hpp"
 #include <limits>
 #include <cstdio>
+#include <charconv>
+#include <cmath>
 
 namespace ai {
 
@@ -18,7 +20,7 @@ std::string Json::escape(const std::string& s) {
             default:
                 if (static_cast<unsigned char>(c) < 0x20) {
                     char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
                     out += buf;
                 } else {
                     out += c;
@@ -31,6 +33,7 @@ std::string Json::escape(const std::string& s) {
 }
 
 std::string Json::dump(int indent, int depth) const {
+    if (depth > 128) return "null";
     std::string ind = (indent >= 0) ? std::string(indent * depth, ' ') : "";
     std::string ind_next = (indent >= 0) ? std::string(indent * (depth + 1), ' ') : "";
     std::string nl = (indent >= 0) ? "\n" : "";
@@ -40,6 +43,7 @@ std::string Json::dump(int indent, int depth) const {
         case JsonType::Null: return "null";
         case JsonType::Bool: return bool_val_ ? "true" : "false";
         case JsonType::Number: {
+            if (!std::isfinite(num_val_)) return "null";
             constexpr auto ll_min = static_cast<double>(std::numeric_limits<long long>::min());
             constexpr auto ll_max = static_cast<double>(std::numeric_limits<long long>::max());
             if (num_val_ >= ll_min && num_val_ <= ll_max &&
@@ -47,7 +51,9 @@ std::string Json::dump(int indent, int depth) const {
                 return std::to_string(static_cast<long long>(num_val_));
             }
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.10g", num_val_);
+            auto result = std::to_chars(buf, buf + sizeof(buf), num_val_, std::chars_format::general);
+            if (result.ec == std::errc{}) return std::string(buf, result.ptr);
+            std::snprintf(buf, sizeof(buf), "%.17g", num_val_);
             return std::string(buf);
         }
         case JsonType::String: return escape(str_val_);

@@ -30,6 +30,14 @@ Building a dependency-free, high-performance C++17 CLI client for cloud LLMs (Go
     - Rate limit verification, API key authentication, and direct console URLs for Google AI Studio, Anthropic Claude, OpenAI, Groq, and Ollama local runner.
     - Multi-provider inspection (`ai -q all`).
   - Improved multi-OS build script (`build.sh`) and `Makefile` with unprivileged fallback installation to `~/.local/bin/ai` for Codespace/Termux environments.
-  - Expanded unit test suite to 39/39 passing tests.
+   - Expanded unit test suite to 39/39 passing tests.
+- **2026-11-27 (improvement pass)**:
+   - Replaced `enc:v1` obfuscation with `enc:v2`: PBKDF2-HMAC-SHA256 (20k iterations, random salt/nonce), HMAC keystream, encrypt-then-MAC with constant-time verification; v1 records still decrypt and are upgraded on save.
+   - Moved Gemini keys from URL query strings to `x-goog-api-key` headers; disabled redirects; added secret redaction; secure `0600` `O_NOFOLLOW` writes.
+   - Made JSON parsing strict (full consumption, surrogate pairs, depth/duplicate-key/number validation), CLI strict (unknown flags, `--`, bounded temperature), and fixed 20+ correctness bugs (SSE final line, REPL `/models`, failed-turn history, `-q all` encrypted keys, usage state).
+   - Added `--file`, `--session` persistence (`/save`, `/load`), `--timeout`, shell completions, custom endpoints for Gemini/Anthropic, non-zero exit codes.
+   - Default Gemini model changed to `gemini-flash-lite-latest` after live testing showed older model IDs being throttled/retired.
+   - Expanded test suite to 59/59 passing with known-answer crypto vectors and security regression tests; verified live streaming, usage, file input, quota and session resume.
+
 
 

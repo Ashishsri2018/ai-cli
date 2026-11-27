@@ -19,6 +19,9 @@ public:
     void add_message(Role role, const std::string& content);
 
     const std::vector<ChatMessage>& get_messages() const;
+    void set_messages(const std::vector<ChatMessage>& messages);
+    std::string to_json() const;
+    static ChatSession from_json(const std::string& json, std::string& error);
     void clear();
     size_t size() const;
     bool empty() const;

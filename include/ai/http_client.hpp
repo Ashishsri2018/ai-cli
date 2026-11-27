@@ -32,6 +32,8 @@ class CurlHttpClient : public IHttpClient {
 public:
     CurlHttpClient();
     ~CurlHttpClient() override;
+    CurlHttpClient(const CurlHttpClient&) = delete;
+    CurlHttpClient& operator=(const CurlHttpClient&) = delete;
 
     HttpResponse get(const std::string& url,
                      const std::vector<std::string>& headers,
@@ -49,7 +51,7 @@ public:
                              int timeout_sec = 120) override;
 
 private:
-    // curl init handled via std::once_flag in .cpp
+    void* handle_{nullptr};
 };
 
 } // namespace ai
