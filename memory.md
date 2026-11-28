@@ -43,6 +43,11 @@ Building a dependency-free, high-performance C++17 CLI client for cloud LLMs (Go
    - Efficiency: cached decrypted keys (one KDF per process), single-pass SSE line consumption, user/assistant-pair history trimming (`max_history`, default 50).
    - Usability: HTTP status hints, REPL `/sessions`, `/rename`, `/delete`, `/json`, `/max-history`, Ctrl-C handling, full header redaction (fixed a dry-run key leak found during live testing).
    - Expanded test suite to 67/67; live-verified all new flags and REPL commands.
+- **2026-11-27 (duplicate-output fix & concise tuning)**:
+   - Streaming responses were printed twice in single-query mode: tokens streamed live, then `emit_output` printed the collected text again. Now the collected text is only written to a file (or a bare newline is printed) when streaming to a terminal.
+   - Added `--concise` one-off mode: short-answer system prompt + temperature 0.2 + 512-token cap; explicit `-s`, `-t` and `--max-tokens` still win.
+   - Persisted concise defaults in `~/.config/ai/config.json` (system prompt, temp 0.2, max_tokens 512); live answers are now short and single-copy.
+   - Added regression tests for single-copy streaming output and `--concise`; 69/69 passing.
 
 
 

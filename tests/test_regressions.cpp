@@ -9,7 +9,7 @@
 #include "ai/utils.hpp"
 #include <fstream>
 #include <cstdio>
-#include <fstream>
+#include <sstream>
 
 using namespace ai;
 
@@ -38,6 +38,20 @@ public:
             for (const auto& h : hset) if (h.find(needle) != std::string::npos) return true;
         }
         return false;
+    }
+};
+
+class SseHttpClient : public IHttpClient {
+public:
+    HttpResponse response;
+    std::string sse;
+    HttpResponse get(const std::string&, const std::vector<std::string>&, int) override { return response; }
+    HttpResponse post(const std::string&, const std::vector<std::string>&,
+                      const std::string&, int) override { return response; }
+    HttpResponse post_stream(const std::string&, const std::vector<std::string>&,
+                             const std::string&, StreamChunkCallback cb, int) override {
+        cb(sse);
+        return response;
     }
 };
 
@@ -420,6 +434,42 @@ AI_TEST(HttpErrorHints) {
     ASSERT_TRUE(utils::http_error_hint(429).find("Rate limit") != std::string::npos);
     ASSERT_TRUE(utils::http_error_hint(404).find("Model") != std::string::npos);
     ASSERT_TRUE(utils::http_error_hint(200).empty());
+}
+
+AI_TEST(StreamingOutputAppearsOnce) {
+    std::string path = "/tmp/ai_test_stream_once.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("google", "AIzaSyStreamOnceKey");
+    ASSERT_TRUE(cm.save());
+
+    SseHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"UNIQUE_TOKEN_X\"}]}}]}\n\n";
+
+    CliArgs args;
+    args.provider = "google";
+    args.query = "hi";
+
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::run_single_query(cm, mock, args);
+    std::cout.rdbuf(old);
+
+    ASSERT_TRUE(ok);
+    std::string out = captured.str();
+    size_t first = out.find("UNIQUE_TOKEN_X");
+    ASSERT_TRUE(first != std::string::npos);
+    ASSERT_TRUE(out.find("UNIQUE_TOKEN_X", first + 1) == std::string::npos);
+}
+
+AI_TEST(ConciseFlagParsing) {
+    const char* argv[] = {"ai", "--concise", "explain gravity"};
+    CliArgs args = CliParser::parse(3, const_cast<char**>(argv));
+    ASSERT_TRUE(args.concise);
+    ASSERT_EQ(static_cast<int>(args.mode), static_cast<int>(CliMode::Query));
+    ASSERT_FALSE(CliParser::concise_system_prompt().empty());
 }
 
 AI_TEST(DoctorChecksLocalConfig) {

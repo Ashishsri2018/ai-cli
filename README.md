@@ -22,6 +22,7 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 - **Health check**: `ai --doctor` validates config, permissions, provider, key and model locally.
 - **Efficiency**: decrypted API keys are cached per process (no repeated KDF), SSE buffers are consumed in a single pass, and curl handles are reused.
 - **Shell completions**: `ai --completion bash|zsh|fish`.
+- **Concise mode**: `--concise` applies a short-answer system prompt, temperature `0.2` and a 512-token cap for one query; the same values can be persisted with `--set system/temp/max-tokens`.
 - **Script-friendly**: `--raw`, `--no-stream`, `--timeout`, `--max-tokens`, friendly HTTP hints, correct non-zero exit codes on failures.
 
 ---
@@ -57,6 +58,9 @@ git diff | ai "Write a commit message"
 
 # Attach a file explicitly (max 256 KiB, text only)
 ai --file notes.txt "Summarize this"
+
+# Short, focused answer (one-off concise mode)
+ai --concise "Explain gravity"
 
 # Usage stats, no streaming, fixed timeout and token cap
 ai -u --no-stream --timeout 30 --max-tokens 500 "Explain gravity"
@@ -104,6 +108,11 @@ ai --set max-tokens 2048
 ai --set max-history 40
 ai --set endpoint "http://localhost:11434/v1" ollama
 
+# Persist concise defaults (short-answer system prompt, low temperature, small cap)
+ai --set system "Answer concisely and directly. No greetings, filler, or restating the question."
+ai --set temp 0.2
+ai --set max-tokens 512
+
 ai --list                  # keys are never printed
 ai --del api openai
 ai --del system
@@ -139,6 +148,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 | `--file <path>` | | Attach a text file |
 | `--image <path>` | | Attach an image (repeatable) |
 | `--max-tokens <n>` | | Override output token cap |
+| `--concise` | | One-off concise answers (low temperature, short output) |
 | `--json` | | Emit JSON output |
 | `--dry-run` | | Print request without sending it |
 | `--out <file>` | | Write response to a file |
@@ -157,7 +167,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 ## Testing
 
 ```bash
-make test        # 67 unit tests
+make test        # 69 unit tests
 ```
 
 Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, and `-q all` decryption.

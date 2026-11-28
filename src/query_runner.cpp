@@ -135,13 +135,14 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
 
     UsageInfo usage;
     if (opt.stream) {
+        bool writing_to_file = !args.output_path.empty();
         provider->reset_stream_state();
         std::string buffer;
         std::string collected;
         auto on_chunk = [&](const std::string& raw) {
             provider->process_stream_chunk(raw, buffer, [&](const std::string& token) {
                 collected += token;
-                if (!opt.json_output) {
+                if (!opt.json_output && !writing_to_file) {
                     std::cout << token;
                     std::cout.flush();
                 }
@@ -160,7 +161,11 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
             if (usage.has_usage) result["usage"] = usage_to_json(usage);
             return emit_output(result.dump(), args.output_path);
         }
-        if (!emit_output(collected, args.output_path)) return false;
+        if (writing_to_file) {
+            if (!emit_output(collected, args.output_path)) return false;
+        } else {
+            std::cout << "\n";
+        }
         if (args.show_usage) term::print_usage(usage);
         return true;
     }

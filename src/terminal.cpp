@@ -125,6 +125,7 @@ void print_help() {
               << "  --file <path>            Attach a text file to the prompt\n"
               << "  --image <path>           Attach an image (png/jpg/gif/webp, repeatable)\n"
               << "  --max-tokens <n>         Override max output tokens\n"
+              << "  --concise                One-off concise mode (low temperature, short answer)\n"
               << "  --json                   Emit raw/full JSON output\n"
               << "  --dry-run                Print the request without sending it\n"
               << "  --out <file>             Write the response to a file\n"
@@ -154,7 +155,7 @@ void print_version() {
 void print_completion(const std::string& shell) {
     const std::string flags = "-p --provider -m --model -s --system -t --temperature -u --usage "
                               "-q --quota --balance -c --chat --no-stream --raw --no-color "
-                              "--file --image --out --session --timeout --max-tokens --json --dry-run --doctor "
+                              "--file --image --out --session --timeout --max-tokens --json --dry-run --doctor --concise "
                               "--completion --set --del --list --help --version";
     if (shell == "bash") {
         std::cout << "_ai_completion() {\n"

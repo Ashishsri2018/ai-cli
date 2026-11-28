@@ -48,6 +48,7 @@ struct CliArgs {
     int max_tokens{0};
     bool json_output{false};
     bool dry_run{false};
+    bool concise{false};
 
     std::string config_subcommand;
     std::vector<std::string> config_args;
@@ -57,6 +58,7 @@ struct CliArgs {
 class CliParser {
 public:
     static CliArgs parse(int argc, char* argv[]);
+    static std::string concise_system_prompt();
 };
 
 } // namespace ai

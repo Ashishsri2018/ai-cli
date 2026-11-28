@@ -26,6 +26,18 @@ int main(int argc, char* argv[]) {
             return QueryRunner::doctor(check_cm) ? 0 : 1;
         }
 
+        if (args.concise) {
+            if (!args.has_system_prompt) {
+                args.system_prompt = CliParser::concise_system_prompt();
+                args.has_system_prompt = true;
+            }
+            if (!args.has_temperature) {
+                args.temperature = 0.2;
+                args.has_temperature = true;
+            }
+            if (args.max_tokens == 0) args.max_tokens = 512;
+        }
+
         ConfigManager cm;
         if (!cm.load_ok()) {
             term::print_error("Configuration is invalid (" + cm.load_error() + "). Fix or remove " +

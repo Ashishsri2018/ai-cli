@@ -21,7 +21,7 @@ bool is_known_flag(const std::string& arg) {
         "--temperature", "-q", "--quota", "--balance", "-u", "--usage", "-c",
         "--chat", "--no-stream", "--raw", "--no-color", "--set", "--del",
         "--file", "--image", "--out", "--session", "--timeout", "--max-tokens",
-        "--json", "--dry-run", "--doctor", "--completion", "--"
+        "--json", "--dry-run", "--doctor", "--concise", "--completion", "--"
     };
     return std::find(flags.begin(), flags.end(), arg) != flags.end();
 }
@@ -169,6 +169,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
         if (arg == "-u" || arg == "--usage") { args.show_usage = true; continue; }
         if (arg == "--json") { args.json_output = true; continue; }
         if (arg == "--dry-run") { args.dry_run = true; continue; }
+        if (arg == "--concise") { args.concise = true; continue; }
         if (arg == "-c" || arg == "--chat") { force_chat = true; continue; }
         if (arg == "--no-stream") { args.stream = false; continue; }
         if (arg == "--raw" || arg == "--no-color") { args.color = false; continue; }
@@ -282,6 +283,11 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
         args.mode = CliMode::Query;
     }
     return args;
+}
+
+std::string CliParser::concise_system_prompt() {
+    return "Answer concisely and directly. No greetings, filler, or restating the question. "
+           "Give the shortest complete answer; use bullets only when they add clarity.";
 }
 
 } // namespace ai

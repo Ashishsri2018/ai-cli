@@ -20,6 +20,7 @@
 - [x] Features: `--image` (vision attachments for Gemini/OpenAI/Anthropic), `--json`, `--dry-run`, `--out`, `--max-tokens`, `--doctor`, session commands (`/sessions`, `/rename`, `/delete`, `/json`, `/max-history`)
 - [x] Usability: friendly HTTP error hints, redacted dry-run output, Ctrl-C handling in REPL, expanded completions/help
 - [x] Tests expanded to 67/67 passing; live-verified dry-run redaction, JSON, file output, image input, doctor and REPL commands
+- [x] Fixed duplicated streaming output (live tokens were printed again by `emit_output`); added `--concise` one-off mode and persisted concise defaults (temp 0.2, 512 tokens, short system prompt); 69/69 tests passing
 
 ## Future ideas
 - [ ] Optional OS keyring backend (libsecret/Keychain/DPAPI) behind a build flag
