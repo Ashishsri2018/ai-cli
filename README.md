@@ -29,6 +29,26 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 
 ## Build & Install
 
+### Prebuilt binaries
+
+Every `v*` release includes self-contained, statically linked Linux binaries — no `libcurl` install required:
+
+| Asset | Platform |
+| --- | --- |
+| `ai-linux-x86_64` | Linux x86-64 |
+| `ai-linux-aarch64` | Linux ARM64 |
+
+```bash
+# pick the asset for your architecture
+curl -fL -o ai https://github.com/Ashishsri2018/ai-cli/releases/latest/download/ai-linux-x86_64
+chmod +x ai
+./ai --version
+```
+
+Checksums for both assets are in `SHA256SUMS` on the release page.
+
+### Build from source
+
 ```bash
 ./build.sh                 # detect deps, build, run tests, install once to a writable bin dir
 # or

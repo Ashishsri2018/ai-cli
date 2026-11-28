@@ -1,0 +1,117 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            asset: ai-linux-x86_64
+          - runner: ubuntu-22.04-arm
+            asset: ai-linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      CURL_VERSION: 8.14.1
+      CURL_PREFIX: ${{ runner.temp }}/curl-static
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ make pkg-config ca-certificates \
+            libcurl4-openssl-dev libssl-dev zlib1g-dev
+
+      - name: Cache static libcurl
+        id: curl-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CURL_PREFIX }}
+          key: curl-${{ env.CURL_VERSION }}-${{ matrix.runner }}
+
+      - name: Build static libcurl
+        if: steps.curl-cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://curl.se/download/curl-${CURL_VERSION}.tar.gz"
+          tar -xzf "curl-${CURL_VERSION}.tar.gz"
+          cd "curl-${CURL_VERSION}"
+          ./configure \
+            --prefix="$CURL_PREFIX" \
+            --disable-shared --enable-static \
+            --with-openssl --with-zlib \
+            --without-libpsl --without-nghttp2 --without-brotli \
+            --disable-ldap --disable-ldaps --disable-manual --disable-debug
+          make -j"$(nproc)"
+          make install
+
+      - name: Build and test
+        run: |
+          make clean
+          make -j"$(nproc)"
+          make test
+
+      - name: Build static binary
+        run: |
+          CURL_STATIC_LIBS="$("$CURL_PREFIX/bin/curl-config" --static-libs)"
+          make clean
+          make -j"$(nproc)" \
+            CXX=g++ \
+            CXXFLAGS="-std=c++17 -O2 -Iinclude -MMD -MP -DCURL_STATICLIB" \
+            LDFLAGS="-static $CURL_STATIC_LIBS -lpthread -ldl"
+          file ai
+          file ai | grep -q 'statically linked'
+          ldd ai 2>&1 || true
+          ./ai --version
+          mv ai "${{ matrix.asset }}"
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum ai-linux-x86_64 ai-linux-aarch64 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS --clobber
+          else
+            gh release create "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS \
+              --title "$TAG" --generate-notes --verify-tag
+          fi
