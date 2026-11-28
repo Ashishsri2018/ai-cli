@@ -49,7 +49,7 @@ int main(int argc, char* argv[]) {
             args.mode == CliMode::DelConfig || args.mode == CliMode::ShowSystemPrompt ||
             args.mode == CliMode::SetSystemPrompt || args.mode == CliMode::ShowTemperature ||
             args.mode == CliMode::SetTemperature) {
-            QueryRunner::handle_config_command(cm, args);
+            QueryRunner::handle_config_command(cm, args, http_client);
             return 0;
         }
 

@@ -1,4 +1,5 @@
 #include "ai/repl.hpp"
+#include "ai/query_runner.hpp"
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include <iostream>
@@ -134,9 +135,11 @@ bool ReplSession::handle_command(const std::string& input) {
         }
     } else if (token == "/provider") {
         if (!arg.empty()) {
+            std::string target = ConfigManager::normalize_provider(arg);
+            if (!QueryRunner::ensure_working_key(config_mgr_, http_client_, target)) return true;
             std::string old_provider = current_provider_name_;
             std::string old_model = options_.model;
-            current_provider_name_ = ConfigManager::normalize_provider(arg);
+            current_provider_name_ = target;
             options_.model.clear();
             if (!check_and_update_provider()) {
                 current_provider_name_ = old_provider;

@@ -45,13 +45,16 @@ void QueryRunner::list_supported_providers(const ConfigManager& cm) {
     std::string current_def = cm.get_default_provider();
     std::cout << term::colorize("Supported LLM Providers:", term::Color::Bold) << "\n";
     for (const auto& p : providers) {
+        auto key = cm.get_api_key(p);
+        std::string key_mark = (key && !key->empty()) ? term::colorize(" ✓", term::Color::Green) : "";
         if (p == current_def) {
-            std::cout << "  " << term::colorize("* " + p + " (current default)", term::Color::Green) << "\n";
+            std::cout << "  " << term::colorize("* " + p + " (current default)", term::Color::Green) << key_mark << "\n";
         } else {
-            std::cout << "  - " << p << "\n";
+            std::cout << "  - " << p << key_mark << "\n";
         }
     }
-    std::cout << "\nTo change default provider: " << term::colorize("ai --set provider <name>", term::Color::Cyan) << "\n";
+    std::cout << "\n" << term::colorize("✓ = API key available (stored or environment)", term::Color::Dim) << "\n";
+    std::cout << "To change default provider: " << term::colorize("ai --set provider <name>", term::Color::Cyan) << "\n";
     std::cout << "To list models for a provider: " << term::colorize("ai -p <provider> -m", term::Color::Cyan) << "\n";
 }
 

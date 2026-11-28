@@ -70,7 +70,7 @@ void handle_list_config(const ConfigManager& cm) {
     }
 }
 
-void handle_set_config(ConfigManager& cm, const CliArgs& args) {
+void handle_set_config(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client) {
     std::string sub = args.config_subcommand;
     if (sub == "api" && args.config_args.size() >= 2) {
         std::string a1 = args.config_args[0], a2 = args.config_args[1], key, prov;
@@ -88,9 +88,11 @@ void handle_set_config(ConfigManager& cm, const CliArgs& args) {
         if (!save_or_error(cm)) return;
         term::print_success("Saved API key for provider '" + ConfigManager::normalize_provider(prov) + "'");
     } else if ((sub == "default-provider" || sub == "provider") && !args.config_args.empty()) {
-        cm.set_default_provider(args.config_args[0]);
+        std::string prov = ConfigManager::normalize_provider(args.config_args[0]);
+        if (!QueryRunner::ensure_working_key(cm, http_client, prov)) return;
+        cm.set_default_provider(prov);
         if (!save_or_error(cm)) return;
-        term::print_success("Updated default provider to '" + ConfigManager::normalize_provider(args.config_args[0]) + "'");
+        term::print_success("Updated default provider to '" + prov + "'");
     } else if ((sub == "default-model" || sub == "model") && !args.config_args.empty()) {
         std::string model = args.config_args[0];
         std::string prov = (args.config_args.size() > 1) ? args.config_args[1] : cm.get_default_provider();
@@ -161,11 +163,57 @@ void handle_del_config(ConfigManager& cm, const CliArgs& args) {
 
 } // namespace
 
-void QueryRunner::handle_config_command(ConfigManager& cm, const CliArgs& args) {
+bool QueryRunner::ensure_working_key(ConfigManager& cm, IHttpClient& http_client,
+                                     const std::string& provider_arg, std::istream& in) {
+    const std::string prov = ConfigManager::normalize_provider(provider_arg);
+    auto endpoint = cm.get_custom_endpoint(prov);
+    auto verify = [&](const std::string& key) {
+        auto probe = ProviderFactory::create(prov, endpoint);
+        return probe && probe->check_quota(http_client, key).success;
+    };
+
+    if (!ProviderFactory::create(prov, endpoint)) {
+        term::print_error("Unsupported provider: " + prov);
+        return false;
+    }
+
+    auto stored = cm.get_api_key(prov);
+    if (!stored && prov == "ollama" && verify("")) return true;
+    if (stored && !stored->empty() && verify(*stored)) return true;
+    if (stored && !stored->empty()) term::print_info("Stored API key for '" + prov + "' is not working.");
+    else term::print_info("No stored API key for '" + prov + "'.");
+
+    std::cout << term::colorize("Enter an API key for " + prov + " (blank to cancel): ", term::Color::Cyan);
+    std::cout.flush();
+    std::string key;
+    if (!std::getline(in, key)) {
+        term::print_info("Provider unchanged.");
+        return false;
+    }
+    key = utils::trim(key);
+    if (key.empty()) {
+        term::print_info("Provider unchanged.");
+        return false;
+    }
+    if (!verify(key)) {
+        term::print_error("API key for '" + prov + "' could not be verified. Provider unchanged.");
+        return false;
+    }
+
+    cm.set_api_key(prov, key);
+    if (!cm.save()) {
+        term::print_error("Could not save API key for '" + prov + "'. Provider unchanged.");
+        return false;
+    }
+    term::print_success("Saved and verified API key for '" + prov + "'.");
+    return true;
+}
+
+void QueryRunner::handle_config_command(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client) {
     if (args.mode == CliMode::ListConfig) {
         handle_list_config(cm);
     } else if (args.mode == CliMode::SetConfig) {
-        handle_set_config(cm, args);
+        handle_set_config(cm, args, http_client);
     } else if (args.mode == CliMode::DelConfig) {
         handle_del_config(cm, args);
     } else if (args.mode == CliMode::ShowSystemPrompt) {

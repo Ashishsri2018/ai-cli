@@ -6,6 +6,7 @@
 #include "ai/session.hpp"
 #include "ai/provider.hpp"
 #include "ai/query_runner.hpp"
+#include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include <fstream>
 #include <cstdio>
@@ -479,5 +480,147 @@ AI_TEST(DoctorChecksLocalConfig) {
     cm.set_api_key("google", "AIzaSyDoctorKey");
     ASSERT_TRUE(cm.save());
     ASSERT_TRUE(QueryRunner::doctor(cm));
+    std::remove(path.c_str());
+}
+
+AI_TEST(ProviderListMarksProvidersWithKeys) {
+    term::set_color_enabled(false);
+    std::string path = "/tmp/ai_test_provider_list.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("google", "AIzaSyListMarkerKey");
+    ASSERT_TRUE(cm.save());
+
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    QueryRunner::list_supported_providers(cm);
+    std::cout.rdbuf(old);
+
+    std::string out = captured.str();
+    size_t google = out.find("google");
+    ASSERT_TRUE(google != std::string::npos);
+    ASSERT_TRUE(out.find("✓", google) < out.find("\n", google));
+    size_t openrouter = out.find("- openrouter");
+    ASSERT_TRUE(openrouter != std::string::npos);
+    ASSERT_TRUE(out.find("✓", openrouter) > out.find("\n", openrouter));
+    std::remove(path.c_str());
+}
+
+AI_TEST(EnsureWorkingKeyAcceptsVerifiedStoredKey) {
+    std::string path = "/tmp/ai_test_working_stored.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_api_key("google", "AIzaSyStoredWorkingKey");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    std::istringstream input("SHOULD_NOT_BE_READ\n");
+    ASSERT_TRUE(QueryRunner::ensure_working_key(cm, mock, "gemini", input));
+    ASSERT_STREQ(cm.get_api_key("google")->c_str(), "AIzaSyStoredWorkingKey");
+    std::remove(path.c_str());
+}
+
+AI_TEST(EnsureWorkingKeyPromptsAndSavesVerifiedKey) {
+    std::string path = "/tmp/ai_test_working_prompt.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    std::istringstream input("AIzaSyPromptedWorkingKey\n");
+    ASSERT_TRUE(QueryRunner::ensure_working_key(cm, mock, "google", input));
+    ASSERT_STREQ(cm.get_api_key("google")->c_str(), "AIzaSyPromptedWorkingKey");
+
+    ConfigManager reloaded(path);
+    ASSERT_TRUE(reloaded.get_api_key("google"));
+    ASSERT_STREQ(reloaded.get_api_key("google")->c_str(), "AIzaSyPromptedWorkingKey");
+    std::remove(path.c_str());
+}
+
+AI_TEST(EnsureWorkingKeyKeepsProviderWhenNoKeyGiven) {
+    std::string path = "/tmp/ai_test_working_blank.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_default_provider("google");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    std::istringstream input("\n");
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::ensure_working_key(cm, mock, "openai", input);
+    std::cout.rdbuf(old);
+
+    ASSERT_FALSE(ok);
+    ASSERT_FALSE(cm.get_api_key("openai"));
+    ASSERT_STREQ(cm.get_default_provider().c_str(), "google");
+    std::remove(path.c_str());
+}
+
+AI_TEST(EnsureWorkingKeyRejectsUnverifiableKey) {
+    std::string path = "/tmp/ai_test_working_bad.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+
+    RecordingHttpClient mock;
+    mock.response.success = false;
+    mock.response.status_code = 401;
+    std::istringstream input("bad-key\n");
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::ensure_working_key(cm, mock, "google", input);
+    std::cout.rdbuf(old);
+
+    ASSERT_FALSE(ok);
+    ASSERT_FALSE(cm.get_api_key("google"));
+    std::remove(path.c_str());
+}
+
+AI_TEST(EnsureWorkingKeyAllowsOllamaWithoutKey) {
+    std::string path = "/tmp/ai_test_working_ollama.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+
+    RecordingHttpClient mock;
+    mock.response.success = false;
+    mock.response.status_code = 401;
+    std::istringstream input("SHOULD_NOT_BE_READ\n");
+    ASSERT_TRUE(QueryRunner::ensure_working_key(cm, mock, "ollama", input));
+    ASSERT_FALSE(cm.get_api_key("ollama"));
+    std::remove(path.c_str());
+}
+
+AI_TEST(SetProviderKeepsDefaultWhenKeyNotProvided) {
+    term::set_color_enabled(false);
+    std::string path = "/tmp/ai_test_set_provider.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_default_provider("google");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = false;
+    mock.response.status_code = 401;
+    CliArgs args;
+    args.mode = CliMode::SetConfig;
+    args.config_subcommand = "provider";
+    args.config_args = {"openai"};
+
+    std::istringstream input("\n");
+    std::streambuf* old_in = std::cin.rdbuf(input.rdbuf());
+    std::ostringstream captured;
+    std::streambuf* old_out = std::cout.rdbuf(captured.rdbuf());
+    QueryRunner::handle_config_command(cm, args, mock);
+    std::cout.rdbuf(old_out);
+    std::cin.rdbuf(old_in);
+
+    ASSERT_STREQ(cm.get_default_provider().c_str(), "google");
+    ConfigManager reloaded(path);
+    ASSERT_STREQ(reloaded.get_default_provider().c_str(), "google");
     std::remove(path.c_str());
 }
