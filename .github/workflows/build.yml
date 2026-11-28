@@ -59,6 +59,9 @@ jobs:
 
       - name: Build and test
         run: |
+          mkdir -p "$HOME/.config/ai"
+          printf '{}\n' > "$HOME/.config/ai/config.json"
+          chmod 600 "$HOME/.config/ai/config.json"
           make clean
           make -j"$(nproc)"
           make test
