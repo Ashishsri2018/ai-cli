@@ -73,8 +73,9 @@ jobs:
           make clean
           make -j"$(nproc)" \
             CXX=g++ \
-            CXXFLAGS="-std=c++17 -O2 -Iinclude -MMD -MP -DCURL_STATICLIB" \
-            LDFLAGS="-static $CURL_STATIC_LIBS -lcares -lpthread -ldl"
+            CXXFLAGS="-std=c++17 -O2 -Iinclude -MMD -MP -DCURL_STATICLIB -ffunction-sections -fdata-sections" \
+            LDFLAGS="-static $CURL_STATIC_LIBS -lcares -lpthread -ldl -Wl,--gc-sections"
+          strip --strip-all ai
           file ai
           file ai | grep -q 'statically linked'
           ldd ai 2>&1 || true
