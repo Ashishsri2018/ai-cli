@@ -31,14 +31,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             g++ make pkg-config ca-certificates \
-            libcurl4-openssl-dev libssl-dev zlib1g-dev
+            libcurl4-openssl-dev libssl-dev zlib1g-dev libc-ares-dev
 
       - name: Cache static libcurl
         id: curl-cache
         uses: actions/cache@v4
         with:
           path: .curl-static
-          key: curl-${{ env.CURL_VERSION }}-${{ matrix.runner }}
+          key: curl-${{ env.CURL_VERSION }}-ares-${{ matrix.runner }}
 
       - name: Build static libcurl
         if: steps.curl-cache.outputs.cache-hit != 'true'
@@ -51,7 +51,7 @@ jobs:
           ./configure \
             --prefix="$CURL_PREFIX" \
             --disable-shared --enable-static \
-            --with-openssl --with-zlib \
+            --with-openssl --with-zlib --enable-ares \
             --without-libpsl --without-nghttp2 --without-brotli \
             --disable-ldap --disable-ldaps --disable-manual --disable-debug
           make -j"$(nproc)"
@@ -74,7 +74,7 @@ jobs:
           make -j"$(nproc)" \
             CXX=g++ \
             CXXFLAGS="-std=c++17 -O2 -Iinclude -MMD -MP -DCURL_STATICLIB" \
-            LDFLAGS="-static $CURL_STATIC_LIBS -lpthread -ldl"
+            LDFLAGS="-static $CURL_STATIC_LIBS -lcares -lpthread -ldl"
           file ai
           file ai | grep -q 'statically linked'
           ldd ai 2>&1 || true
@@ -110,6 +110,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
@@ -117,5 +118,5 @@ jobs:
             gh release upload "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS --clobber
           else
             gh release create "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS \
-              --title "$TAG" --generate-notes --verify-tag
+              --title "$TAG" --generate-notes
           fi
