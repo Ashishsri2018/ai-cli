@@ -23,7 +23,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CURL_VERSION: 8.14.1
-      CURL_PREFIX: ${{ runner.temp }}/curl-static
     steps:
       - uses: actions/checkout@v4
 
@@ -38,12 +37,13 @@ jobs:
         id: curl-cache
         uses: actions/cache@v4
         with:
-          path: ${{ env.CURL_PREFIX }}
+          path: .curl-static
           key: curl-${{ env.CURL_VERSION }}-${{ matrix.runner }}
 
       - name: Build static libcurl
         if: steps.curl-cache.outputs.cache-hit != 'true'
         run: |
+          CURL_PREFIX="$GITHUB_WORKSPACE/.curl-static"
           cd "$RUNNER_TEMP"
           curl -fsSLO "https://curl.se/download/curl-${CURL_VERSION}.tar.gz"
           tar -xzf "curl-${CURL_VERSION}.tar.gz"
@@ -65,6 +65,7 @@ jobs:
 
       - name: Build static binary
         run: |
+          CURL_PREFIX="$GITHUB_WORKSPACE/.curl-static"
           CURL_STATIC_LIBS="$("$CURL_PREFIX/bin/curl-config" --static-libs)"
           make clean
           make -j"$(nproc)" \
