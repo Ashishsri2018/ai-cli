@@ -3,6 +3,7 @@
 #include "ai/utils.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -61,11 +62,22 @@ void read_stdin_if_piped(CliArgs& args) {
     if (term::is_stdin_tty()) return;
 
     constexpr size_t kMaxStdinBytes = 1024 * 1024;
+    constexpr int kStdinWaitMs = 10000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kStdinWaitMs);
     char buffer[8192];
     pollfd pfd{STDIN_FILENO, POLLIN, 0};
     while (args.stdin_content.size() < kMaxStdinBytes) {
-        if (::poll(&pfd, 1, 0) <= 0) break;
-        ssize_t count = ::read(STDIN_FILENO, buffer, sizeof(buffer));
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        const int ready = ::poll(&pfd, 1, static_cast<int>(remaining));
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) break;
+        const size_t capacity = std::min(sizeof(buffer), kMaxStdinBytes - args.stdin_content.size());
+        ssize_t count = ::read(STDIN_FILENO, buffer, capacity);
         if (count < 0) {
             if (errno == EINTR) continue;
             break;
@@ -73,7 +85,6 @@ void read_stdin_if_piped(CliArgs& args) {
         if (count == 0) break;
         args.stdin_content.append(buffer, static_cast<size_t>(count));
     }
-    if (args.stdin_content.size() > kMaxStdinBytes) args.stdin_content.resize(kMaxStdinBytes);
 }
 
 void parse_set_flag(int argc, char* argv[], int& i, CliArgs& args) {
