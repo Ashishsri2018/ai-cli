@@ -1,9 +1,47 @@
 #include "ai/config.hpp"
 #include "ai/utils.hpp"
 #include "ai/crypto.hpp"
+#include <cctype>
 #include <cmath>
 
 namespace ai {
+
+namespace {
+
+const Json* find_custom_provider(const Json& providers, const std::string& name) {
+    if (!providers.is_object()) return nullptr;
+    auto it = providers.obj_val_.find(name);
+    if (it != providers.obj_val_.end()) return &it->second;
+    std::string norm = utils::to_lower(utils::trim(name));
+    for (const auto& [key, value] : providers.obj_val_) {
+        if (utils::to_lower(utils::trim(key)) == norm) return &value;
+    }
+    return nullptr;
+}
+
+std::string resolve_env_placeholder(const std::string& value) {
+    if (utils::starts_with(value, "{env:") && utils::ends_with(value, "}")) {
+        std::string var = value.substr(5, value.size() - 6);
+        return utils::get_env(var).value_or("");
+    }
+    return value;
+}
+
+std::string custom_api_key_env_var(const std::string& provider) {
+    std::string name;
+    for (char c : utils::to_lower(utils::trim(provider))) {
+        name += (std::isalnum(static_cast<unsigned char>(c)) ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : '_');
+    }
+    return name + "_API_KEY";
+}
+
+std::string provider_option_string(const Json& provider, const char* key) {
+    std::string value = provider.get("options").get(key).as_string();
+    if (value.empty()) value = provider.get(key).as_string();
+    return value;
+}
+
+} // namespace
 
 std::string ConfigManager::normalize_provider(const std::string& name) {
     std::string p = utils::to_lower(utils::trim(name));
@@ -26,6 +64,7 @@ void ConfigManager::init_defaults() {
     config_.temperature = 0.7;
     config_.max_tokens = 4096;
     config_.max_history = 50;
+    config_.custom_providers = Json::object();
 }
 
 ConfigManager::ConfigManager() : config_path_(utils::get_config_file_path()) { init_defaults(); load(); }
@@ -50,6 +89,12 @@ bool ConfigManager::load() {
     }
     if (root.has("custom_endpoints") && root["custom_endpoints"].is_object()) {
         for (const auto& [k, v] : root["custom_endpoints"].obj_val_) config_.custom_endpoints[k] = v.as_string("");
+    }
+    config_.custom_providers = Json::object();
+    if (root.has("provider") && root["provider"].is_object()) {
+        config_.custom_providers = root["provider"];
+    } else if (root.has("providers") && root["providers"].is_object()) {
+        config_.custom_providers = root["providers"];
     }
     if (root.has("system_prompt")) config_.system_prompt = root["system_prompt"].as_string("");
     if (root.has("temperature")) {
@@ -80,6 +125,9 @@ bool ConfigManager::save() {
     }
     for (const auto& [k, v] : config_.custom_endpoints) ce[k] = v;
     root["default_models"] = dm; root["api_keys"] = ak; root["custom_endpoints"] = ce;
+    if (config_.custom_providers.is_object() && !config_.custom_providers.obj_val_.empty()) {
+        root["provider"] = config_.custom_providers;
+    }
     root["system_prompt"] = config_.system_prompt;
     root["temperature"] = config_.temperature;
     root["max_tokens"] = config_.max_tokens;
@@ -126,6 +174,11 @@ std::optional<std::string> ConfigManager::get_api_key(const std::string& provide
     } else if (norm == "deepseek") {
         env = utils::get_env("DEEPSEEK_API_KEY");
     }
+    if (!env && is_custom_provider(norm)) {
+        auto configured = get_custom_provider_api_key(norm);
+        if (configured && !configured->empty()) env = configured;
+        if (!env) env = utils::get_env(custom_api_key_env_var(norm));
+    }
     if (env) decrypted_keys_[norm] = *env;
     return env;
 }
@@ -140,7 +193,9 @@ void ConfigManager::set_default_model(const std::string& p, const std::string& m
 std::string ConfigManager::get_default_model(const std::string& p) const {
     auto norm = normalize_provider(p);
     auto it = config_.default_models.find(norm);
-    return it != config_.default_models.end() ? it->second : "default";
+    if (it != config_.default_models.end() && !it->second.empty()) return it->second;
+    if (is_custom_provider(norm)) return get_custom_provider_default_model(norm);
+    return "default";
 }
 
 void ConfigManager::set_custom_endpoint(const std::string& p, const std::string& u) {
@@ -152,6 +207,74 @@ std::optional<std::string> ConfigManager::get_custom_endpoint(const std::string&
     auto it = config_.custom_endpoints.find(norm);
     if (it != config_.custom_endpoints.end() && !it->second.empty()) return it->second;
     return std::nullopt;
+}
+
+bool ConfigManager::is_custom_provider(const std::string& provider) const {
+    return find_custom_provider(config_.custom_providers, provider) != nullptr;
+}
+
+std::vector<std::string> ConfigManager::get_custom_provider_names() const {
+    std::vector<std::string> names;
+    if (!config_.custom_providers.is_object()) return names;
+    for (const auto& [name, def] : config_.custom_providers.obj_val_) {
+        if (def.is_object()) names.push_back(name);
+    }
+    return names;
+}
+
+std::optional<std::string> ConfigManager::get_custom_provider_base_url(const std::string& provider) const {
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return std::nullopt;
+    std::string url = provider_option_string(*config, "baseURL");
+    if (url.empty()) url = provider_option_string(*config, "base_url");
+    if (url.empty()) url = provider_option_string(*config, "endpoint");
+    if (url.empty()) return std::nullopt;
+    return url;
+}
+
+std::string ConfigManager::get_custom_provider_default_model(const std::string& provider) const {
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return "default";
+    const Json& models = config->get("models");
+    if (models.is_object() && !models.obj_val_.empty()) return models.obj_val_.begin()->first;
+    return "default";
+}
+
+std::map<std::string, Json> ConfigManager::get_custom_provider_model_options(const std::string& provider) const {
+    std::map<std::string, Json> options;
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return options;
+    const Json& models = config->get("models");
+    if (!models.is_object()) return options;
+    for (const auto& [model, definition] : models.obj_val_) {
+        const Json& model_options = definition.get("options");
+        if (model_options.is_object()) options[model] = model_options;
+    }
+    return options;
+}
+
+std::map<std::string, std::string> ConfigManager::get_custom_provider_headers(const std::string& provider) const {
+    std::map<std::string, std::string> headers;
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return headers;
+    for (const Json* source : {&config->get("options").get("headers"), &config->get("headers")}) {
+        if (!source->is_object()) continue;
+        for (const auto& [name, value] : source->obj_val_) {
+            if (!value.is_string() || name.empty()) continue;
+            headers[name] = resolve_env_placeholder(value.as_string());
+        }
+    }
+    return headers;
+}
+
+std::optional<std::string> ConfigManager::get_custom_provider_api_key(const std::string& provider) const {
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return std::nullopt;
+    std::string key = provider_option_string(*config, "apiKey");
+    if (key.empty()) key = provider_option_string(*config, "api_key");
+    key = resolve_env_placeholder(key);
+    if (key.empty()) return std::nullopt;
+    return key;
 }
 
 void ConfigManager::set_system_prompt(const std::string& prompt) { config_.system_prompt = utils::trim(prompt); }

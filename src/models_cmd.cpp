@@ -12,13 +12,12 @@ void QueryRunner::list_provider_models(ConfigManager& cm, IHttpClient& http_clie
 
     auto api_key_opt = cm.get_api_key(prov);
     std::string api_key = api_key_opt.value_or("");
-    if (api_key.empty() && prov != "ollama") {
+    if (api_key.empty() && prov != "ollama" && !cm.is_custom_provider(prov)) {
         term::print_error("No API key for provider '" + prov + "'. Set via: ai --set api <key> " + prov);
         return;
     }
 
-    auto custom_endpoint = cm.get_custom_endpoint(prov);
-    auto provider = ProviderFactory::create(prov, custom_endpoint);
+    auto provider = ProviderFactory::create(cm, prov);
     if (!provider) { term::print_error("Unsupported provider: " + prov); return; }
 
     std::cout << term::colorize("Fetching models from " + prov + " API...", term::Color::Dim) << "\n";
@@ -41,7 +40,7 @@ void QueryRunner::list_provider_models(ConfigManager& cm, IHttpClient& http_clie
 }
 
 void QueryRunner::list_supported_providers(const ConfigManager& cm) {
-    auto providers = ProviderFactory::get_supported_providers();
+    auto providers = ProviderFactory::get_supported_providers(cm);
     std::string current_def = cm.get_default_provider();
     std::cout << term::colorize("Supported LLM Providers:", term::Color::Bold) << "\n";
     for (const auto& p : providers) {
@@ -64,8 +63,9 @@ void QueryRunner::check_provider_quota(ConfigManager& cm, IHttpClient& http_clie
         for (const auto& [prov, key] : cm.get_config().api_keys) {
             if (!key.empty()) providers.push_back(prov);
         }
-        for (const auto& prov : ProviderFactory::get_supported_providers()) {
-            if (prov == "custom" || prov == "ollama") continue;
+        for (const auto& prov : ProviderFactory::get_supported_providers(cm)) {
+            if (prov == "ollama") continue;
+            if (prov == "custom" && !cm.is_custom_provider(prov)) continue;
             if (cm.get_api_key(prov) && std::find(providers.begin(), providers.end(), prov) == providers.end()) {
                 providers.push_back(prov);
             }
@@ -76,8 +76,7 @@ void QueryRunner::check_provider_quota(ConfigManager& cm, IHttpClient& http_clie
         }
         for (const auto& prov : providers) {
             std::string key = cm.get_api_key(prov).value_or("");
-            auto custom_endpoint = cm.get_custom_endpoint(prov);
-            auto provider = ProviderFactory::create(prov, custom_endpoint);
+            auto provider = ProviderFactory::create(cm, prov);
             if (!provider) continue;
             term::print_info("Checking " + prov + "...");
             QuotaInfo q = provider->check_quota(http_client, key);
@@ -91,13 +90,12 @@ void QueryRunner::check_provider_quota(ConfigManager& cm, IHttpClient& http_clie
 
     auto api_key_opt = cm.get_api_key(prov);
     std::string api_key = api_key_opt.value_or("");
-    if (api_key.empty() && prov != "ollama") {
+    if (api_key.empty() && prov != "ollama" && !cm.is_custom_provider(prov)) {
         term::print_error("No API key for provider '" + prov + "'. Set via: ai --set api <key> " + prov);
         return;
     }
 
-    auto custom_endpoint = cm.get_custom_endpoint(prov);
-    auto provider = ProviderFactory::create(prov, custom_endpoint);
+    auto provider = ProviderFactory::create(cm, prov);
     if (!provider) {
         term::print_error("Unsupported provider: " + prov);
         return;

@@ -94,8 +94,7 @@ bool ReplSession::check_and_update_provider() {
     std::string prov = current_provider_name_.empty() ? config_mgr_.get_default_provider() : current_provider_name_;
     current_provider_name_ = ConfigManager::normalize_provider(prov);
 
-    auto custom_endpoint = config_mgr_.get_custom_endpoint(current_provider_name_);
-    auto provider = ProviderFactory::create(current_provider_name_, custom_endpoint);
+    auto provider = ProviderFactory::create(config_mgr_, current_provider_name_);
     if (!provider) {
         term::print_error("Unsupported provider: " + current_provider_name_);
         return false;
@@ -275,7 +274,7 @@ bool ReplSession::handle_command(const std::string& input) {
 void ReplSession::send_turn(const std::string& user_input) {
     auto api_key_opt = config_mgr_.get_api_key(current_provider_name_);
     std::string api_key = api_key_opt.value_or("");
-    if (api_key.empty() && current_provider_name_ != "ollama") {
+    if (api_key.empty() && current_provider_name_ != "ollama" && !config_mgr_.is_custom_provider(current_provider_name_)) {
         term::print_error("No API key configured for provider '" + current_provider_name_ + "'. Set via: ai --set api <key> " + current_provider_name_);
         return;
     }

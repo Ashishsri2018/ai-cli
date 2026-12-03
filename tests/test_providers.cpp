@@ -1,6 +1,9 @@
 #include "test_runner.hpp"
 #include "ai/provider.hpp"
 #include "ai/session.hpp"
+#include "ai/config.hpp"
+#include "ai/utils.hpp"
+#include <algorithm>
 
 using namespace ai;
 
@@ -283,3 +286,53 @@ AI_TEST(GeminiQuotaCheck) {
     ASSERT_TRUE(!q.console_url.empty());
 }
 
+
+AI_TEST(CustomProviderFromConfig) {
+    std::string temp_cfg = "/tmp/ai_test_custom_provider_runtime.json";
+    std::remove(temp_cfg.c_str());
+    const std::string content = R"({
+        "provider": {
+            "koda": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": "https://api.kado.so/v1",
+                    "headers": {
+                        "X-Custom-Header": "custom-value"
+                    }
+                },
+                "models": {
+                    "koda_deepseek": {
+                        "options": {
+                            "safety_identifier": "abc123"
+                        }
+                    }
+                }
+            }
+        }
+    })";
+    ASSERT_TRUE(utils::write_file(temp_cfg, content));
+
+    ConfigManager cm(temp_cfg);
+    auto provider = ProviderFactory::create(cm, "koda");
+    ASSERT_TRUE(provider != nullptr);
+    ASSERT_STREQ(provider->get_name().c_str(), "koda");
+    ASSERT_STREQ(provider->get_default_model().c_str(), "koda_deepseek");
+    ASSERT_STREQ(provider->get_endpoint("koda_deepseek", "", true).c_str(),
+                 "https://api.kado.so/v1/chat/completions");
+
+    auto headers = provider->get_headers("");
+    ASSERT_TRUE(std::find(headers.begin(), headers.end(), "X-Custom-Header: custom-value") != headers.end());
+
+    ChatSession session("");
+    session.add_user_message("hello");
+    RequestOptions options;
+    options.model = "koda_deepseek";
+    std::string error;
+    Json body = Json::parse(provider->build_request_body(session, options), error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_STREQ(body.get("model").as_string().c_str(), "koda_deepseek");
+    ASSERT_STREQ(body.get("safety_identifier").as_string().c_str(), "abc123");
+
+    auto providers = ProviderFactory::get_supported_providers(cm);
+    ASSERT_TRUE(std::find(providers.begin(), providers.end(), "koda") != providers.end());
+}

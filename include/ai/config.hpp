@@ -3,6 +3,7 @@
 #include <string>
 #include <map>
 #include <optional>
+#include <vector>
 #include "ai/json.hpp"
 
 namespace ai {
@@ -16,6 +17,7 @@ struct Config {
     double temperature{0.7};
     int max_tokens{4096};
     int max_history{50};
+    Json custom_providers{JsonType::Object};
 };
 
 class ConfigManager {
@@ -38,6 +40,14 @@ public:
 
     void set_custom_endpoint(const std::string& provider, const std::string& url);
     std::optional<std::string> get_custom_endpoint(const std::string& provider) const;
+
+    bool is_custom_provider(const std::string& provider) const;
+    std::vector<std::string> get_custom_provider_names() const;
+    std::optional<std::string> get_custom_provider_base_url(const std::string& provider) const;
+    std::string get_custom_provider_default_model(const std::string& provider) const;
+    std::map<std::string, Json> get_custom_provider_model_options(const std::string& provider) const;
+    std::map<std::string, std::string> get_custom_provider_headers(const std::string& provider) const;
+    std::optional<std::string> get_custom_provider_api_key(const std::string& provider) const;
 
     void set_system_prompt(const std::string& prompt);
     std::string get_system_prompt() const;

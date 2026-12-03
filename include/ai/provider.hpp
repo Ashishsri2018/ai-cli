@@ -11,6 +11,8 @@
 
 namespace ai {
 
+class ConfigManager;
+
 class LLMProvider {
 public:
     virtual ~LLMProvider() = default;
@@ -36,7 +38,9 @@ public:
 class ProviderFactory {
 public:
     static std::unique_ptr<LLMProvider> create(const std::string& name, const std::optional<std::string>& custom_endpoint = std::nullopt);
+    static std::unique_ptr<LLMProvider> create(const ConfigManager& config, const std::string& name);
     static std::vector<std::string> get_supported_providers();
+    static std::vector<std::string> get_supported_providers(const ConfigManager& config);
 };
 
 } // namespace ai

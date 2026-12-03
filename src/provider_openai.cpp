@@ -3,8 +3,11 @@
 
 namespace ai {
 
-OpenAIProvider::OpenAIProvider(std::string name, std::string default_model, std::string base_url)
-    : name_(std::move(name)), default_model_(std::move(default_model)), base_url_(std::move(base_url)) {}
+OpenAIProvider::OpenAIProvider(std::string name, std::string default_model, std::string base_url,
+                               std::map<std::string, Json> model_options,
+                               std::map<std::string, std::string> extra_headers)
+    : name_(std::move(name)), default_model_(std::move(default_model)), base_url_(std::move(base_url)),
+      model_options_(std::move(model_options)), extra_headers_(std::move(extra_headers)) {}
 
 std::string OpenAIProvider::get_endpoint(const std::string&, const std::string&, bool) const {
     if (utils::ends_with(base_url_, "/chat/completions")) return base_url_;
@@ -16,6 +19,10 @@ std::vector<std::string> OpenAIProvider::get_headers(const std::string& api_key)
     std::vector<std::string> headers = {"Content-Type: application/json"};
     if (!api_key.empty()) {
         headers.push_back("Authorization: Bearer " + api_key);
+    }
+    for (const auto& [name, value] : extra_headers_) {
+        std::string safe = utils::replace_all(utils::replace_all(value, "\r", ""), "\n", "");
+        headers.push_back(name + ": " + safe);
     }
     return headers;
 }
@@ -67,6 +74,11 @@ std::string OpenAIProvider::build_request_body(const ChatSession& session, const
         messages.push_back(m);
     }
     root["messages"] = messages;
+
+    auto model_options = model_options_.find(model);
+    if (model_options != model_options_.end() && model_options->second.is_object()) {
+        for (const auto& [key, value] : model_options->second.obj_val_) root[key] = value;
+    }
     return root.dump();
 }
 

@@ -2,7 +2,9 @@
 #include "ai/provider_gemini.hpp"
 #include "ai/provider_openai.hpp"
 #include "ai/provider_anthropic.hpp"
+#include "ai/config.hpp"
 #include "ai/utils.hpp"
+#include <algorithm>
 
 namespace ai {
 
@@ -41,8 +43,36 @@ std::unique_ptr<LLMProvider> ProviderFactory::create(const std::string& raw_name
     return nullptr;
 }
 
+std::unique_ptr<LLMProvider> ProviderFactory::create(const ConfigManager& config, const std::string& raw_name) {
+    std::string name = utils::to_lower(utils::trim(raw_name));
+    if (!config.is_custom_provider(name)) {
+        return create(name, config.get_custom_endpoint(name));
+    }
+
+    auto base_url = config.get_custom_endpoint(name);
+    if (!base_url) base_url = config.get_custom_provider_base_url(name);
+    if (!base_url || base_url->empty()) return nullptr;
+
+    return std::make_unique<OpenAIProvider>(
+        name,
+        config.get_custom_provider_default_model(name),
+        *base_url,
+        config.get_custom_provider_model_options(name),
+        config.get_custom_provider_headers(name));
+}
+
 std::vector<std::string> ProviderFactory::get_supported_providers() {
     return {"google", "openai", "anthropic", "groq", "deepseek", "ollama", "openrouter", "custom"};
+}
+
+std::vector<std::string> ProviderFactory::get_supported_providers(const ConfigManager& config) {
+    auto providers = get_supported_providers();
+    for (const auto& name : config.get_custom_provider_names()) {
+        if (std::find(providers.begin(), providers.end(), name) == providers.end()) {
+            providers.push_back(name);
+        }
+    }
+    return providers;
 }
 
 } // namespace ai

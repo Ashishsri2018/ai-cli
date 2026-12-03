@@ -11,7 +11,7 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
   - Note: without an OS keyring this is *at-rest obfuscation bound to the machine*, not protection against a local attacker with your user privileges. For high-value keys prefer environment variables injected by a secret manager.
 - **Secrets never leak into URLs or logs**: Gemini keys go in the `x-goog-api-key` header; auth headers and key material are redacted from errors; redirects are disabled so credentials cannot be forwarded to another host.
 - **Strict, safe parsing**: full-input JSON validation, surrogate-pair decoding, depth limits, strict CLI flag validation with `--` support, bounded stdin/file input.
-- **Multi-provider**: Google Gemini, OpenAI, Anthropic Claude, Groq, DeepSeek, OpenRouter, Ollama, and any OpenAI-compatible endpoint.
+- **Multi-provider**: Google Gemini, OpenAI, Anthropic Claude, Groq, DeepSeek, OpenRouter, Ollama, and any OpenAI-compatible endpoint. Custom providers can be declared in `config.json` with per-model request options.
 - **Bare flag inspection**: `ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -q`.
 - **Token usage** (`-u`): prompt/completion/cached/total counts in single queries and REPL (`/usage [on|off]`).
 - **Quota & balance** (`-q`, `--balance`): live DeepSeek balance, OpenRouter credits, key verification for Gemini/OpenAI/Anthropic/Groq, `ai -q all`.
@@ -140,6 +140,40 @@ ai --del endpoint ollama
 ```
 
 Environment fallbacks: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`.
+
+### Custom providers
+
+Any OpenAI-compatible endpoint can be added directly to `~/.config/ai/config.json` under `provider`. The first model listed becomes the provider's default; model-level `options` are merged into the request body.
+
+```json
+{
+  "provider": {
+    "koda": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://api.kado.so/v1"
+      },
+      "models": {
+        "koda_deepseek": {
+          "options": {
+            "safety_identifier": "..."
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Then select it like any built-in:
+
+```bash
+ai --set api <key> koda     # encrypt and store the key
+ai -p koda -m koda_deepseek "hello"
+ai --set provider koda
+```
+
+Keys are resolved from the encrypted store first, then `options.apiKey` (supports `{env:VAR}`), then `KODA_API_KEY` (the provider name uppercased with `_API_KEY`). Custom providers may also be keyless. `options.headers` adds extra request headers. `ai -p`, `ai -m`, `ai --list` and `ai --doctor` include custom providers.
 
 ### Shell completion
 

@@ -8,7 +8,9 @@ class OpenAIProvider : public LLMProvider {
 public:
     explicit OpenAIProvider(std::string name = "openai",
                             std::string default_model = "gpt-4o-mini",
-                            std::string base_url = "https://api.openai.com/v1");
+                            std::string base_url = "https://api.openai.com/v1",
+                            std::map<std::string, Json> model_options = {},
+                            std::map<std::string, std::string> extra_headers = {});
 
     std::string get_name() const override { return name_; }
     std::string get_default_model() const override { return default_model_; }
@@ -25,6 +27,8 @@ private:
     std::string name_;
     std::string default_model_;
     std::string base_url_;
+    std::map<std::string, Json> model_options_;
+    std::map<std::string, std::string> extra_headers_;
 };
 
 } // namespace ai

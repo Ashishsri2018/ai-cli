@@ -68,14 +68,28 @@ void handle_list_config(const ConfigManager& cm) {
             std::cout << "  - " << prov << ": " << utils::redact_secrets(url) << "\n";
         }
     }
+
+    auto custom_providers = cm.get_custom_provider_names();
+    if (!custom_providers.empty()) {
+        std::cout << "\n" << term::colorize("Custom Providers:", term::Color::Yellow) << "\n";
+        for (const auto& name : custom_providers) {
+            auto base_url = cm.get_custom_provider_base_url(name);
+            std::cout << "  - " << name << ": "
+                      << (base_url ? utils::redact_secrets(*base_url) : "(no baseURL)") << "\n";
+            auto model_options = cm.get_custom_provider_model_options(name);
+            for (const auto& entry : model_options) {
+                std::cout << "      model: " << entry.first << "\n";
+            }
+        }
+    }
 }
 
 void handle_set_config(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client) {
     std::string sub = args.config_subcommand;
     if (sub == "api" && args.config_args.size() >= 2) {
         std::string a1 = args.config_args[0], a2 = args.config_args[1], key, prov;
-        auto is_prov = [](const std::string& s) {
-            for (const auto& p : ProviderFactory::get_supported_providers()) {
+        auto is_prov = [&cm](const std::string& s) {
+            for (const auto& p : ProviderFactory::get_supported_providers(cm)) {
                 if (utils::to_lower(p) == utils::to_lower(s)) return true;
             }
             return false;
@@ -166,15 +180,21 @@ void handle_del_config(ConfigManager& cm, const CliArgs& args) {
 bool QueryRunner::ensure_working_key(ConfigManager& cm, IHttpClient& http_client,
                                      const std::string& provider_arg, std::istream& in) {
     const std::string prov = ConfigManager::normalize_provider(provider_arg);
-    auto endpoint = cm.get_custom_endpoint(prov);
     auto verify = [&](const std::string& key) {
-        auto probe = ProviderFactory::create(prov, endpoint);
+        auto probe = ProviderFactory::create(cm, prov);
         return probe && probe->check_quota(http_client, key).success;
     };
 
-    if (!ProviderFactory::create(prov, endpoint)) {
+    if (!ProviderFactory::create(cm, prov)) {
         term::print_error("Unsupported provider: " + prov);
         return false;
+    }
+
+    if (cm.is_custom_provider(prov)) {
+        if (!cm.get_api_key(prov)) {
+            term::print_info("Custom provider '" + prov + "' has no API key; keyless endpoints are allowed.");
+        }
+        return true;
     }
 
     auto stored = cm.get_api_key(prov);
@@ -257,7 +277,7 @@ bool QueryRunner::doctor(const ConfigManager& cm) {
     }
 
     std::string provider = ConfigManager::normalize_provider(cm.get_default_provider());
-    const auto providers = ProviderFactory::get_supported_providers();
+    const auto providers = ProviderFactory::get_supported_providers(cm);
     if (std::find(providers.begin(), providers.end(), provider) == providers.end()) {
         term::print_error("Unknown default provider: " + provider);
         healthy = false;
@@ -265,8 +285,13 @@ bool QueryRunner::doctor(const ConfigManager& cm) {
         term::print_success("Default provider is supported: " + provider);
     }
 
-    if (provider == "ollama" || cm.get_api_key(provider)) {
-        term::print_success("API key available for " + provider + ".");
+    bool custom = cm.is_custom_provider(provider);
+    if (custom && !cm.get_custom_provider_base_url(provider)) {
+        term::print_error("Custom provider " + provider + " has no baseURL.");
+        healthy = false;
+    }
+    if (provider == "ollama" || custom || cm.get_api_key(provider)) {
+        term::print_success("API key is optional or available for " + provider + ".");
     } else {
         term::print_error("No API key for " + provider + ". Set one with: ai --set api <key> " + provider);
         healthy = false;

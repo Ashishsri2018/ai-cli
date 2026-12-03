@@ -27,7 +27,16 @@ std::string pretty_or_raw(const std::string& text) {
 
 std::string format_headers(const std::vector<std::string>& headers) {
     std::string out;
-    for (const auto& h : headers) out += "  " + h + "\n";
+    for (const auto& h : headers) {
+        size_t colon = h.find(':');
+        std::string name = colon == std::string::npos ? "" : utils::to_lower(h.substr(0, colon));
+        bool sensitive = name.find("key") != std::string::npos ||
+                         name.find("token") != std::string::npos ||
+                         name.find("secret") != std::string::npos ||
+                         name.find("auth") != std::string::npos ||
+                         name.find("cookie") != std::string::npos;
+        out += "  " + (sensitive && colon != std::string::npos ? h.substr(0, colon + 1) + " ***" : h) + "\n";
+    }
     return utils::redact_secrets(out);
 }
 
@@ -57,13 +66,12 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
 
     auto api_key_opt = cm.get_api_key(prov_name);
     std::string api_key = api_key_opt.value_or("");
-    if (api_key.empty() && prov_name != "ollama") {
+    if (api_key.empty() && prov_name != "ollama" && !cm.is_custom_provider(prov_name)) {
         term::print_error("No API key for provider '" + prov_name + "'. Set via: ai --set api <key> " + prov_name);
         return false;
     }
 
-    auto custom_endpoint = cm.get_custom_endpoint(prov_name);
-    auto provider = ProviderFactory::create(prov_name, custom_endpoint);
+    auto provider = ProviderFactory::create(cm, prov_name);
     if (!provider) {
         term::print_error("Unknown provider '" + prov_name + "'. See: ai -p");
         return false;

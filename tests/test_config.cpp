@@ -1,5 +1,6 @@
 #include "test_runner.hpp"
 #include "ai/config.hpp"
+#include "ai/utils.hpp"
 
 using namespace ai;
 
@@ -49,4 +50,50 @@ AI_TEST(ConfigSystemPromptAndTemperature) {
     ConfigManager cm2(temp_cfg);
     ASSERT_STREQ(cm2.get_system_prompt().c_str(), "Omit conversational filler.");
     ASSERT_NEAR(cm2.get_temperature(), 0.35, 0.001);
+}
+
+AI_TEST(ConfigCustomProviders) {
+    std::string temp_cfg = "/tmp/ai_test_custom_provider_config.json";
+    std::remove(temp_cfg.c_str());
+    const std::string content = R"({
+        "provider": {
+            "koda": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": "https://api.kado.so/v1",
+                    "apiKey": "{env:AI_TEST_KODA_KEY}"
+                },
+                "models": {
+                    "koda_deepseek": {
+                        "options": {
+                            "safety_identifier": "59182edd2d722579c7ba21f0b3ae22ca0d47128e722b3b1a28ff7e180581dbb9"
+                        }
+                    }
+                }
+            }
+        }
+    })";
+    ASSERT_TRUE(utils::write_file(temp_cfg, content));
+
+    ConfigManager cm(temp_cfg);
+    ASSERT_TRUE(cm.load_ok());
+    ASSERT_TRUE(cm.is_custom_provider("koda"));
+    ASSERT_TRUE(cm.is_custom_provider("KODA"));
+    ASSERT_FALSE(cm.is_custom_provider("missing"));
+
+    auto base_url = cm.get_custom_provider_base_url("koda");
+    ASSERT_TRUE(base_url.has_value());
+    ASSERT_STREQ(base_url->c_str(), "https://api.kado.so/v1");
+    ASSERT_STREQ(cm.get_custom_provider_default_model("koda").c_str(), "koda_deepseek");
+    ASSERT_STREQ(cm.get_default_model("koda").c_str(), "koda_deepseek");
+
+    auto options = cm.get_custom_provider_model_options("koda");
+    ASSERT_EQ(options.size(), 1);
+    ASSERT_STREQ(options["koda_deepseek"].get("safety_identifier").as_string().c_str(),
+                 "59182edd2d722579c7ba21f0b3ae22ca0d47128e722b3b1a28ff7e180581dbb9");
+
+    ASSERT_TRUE(cm.save());
+    ConfigManager cm2(temp_cfg);
+    ASSERT_TRUE(cm2.is_custom_provider("koda"));
+    ASSERT_TRUE(cm2.get_config().custom_providers.has("koda"));
 }
