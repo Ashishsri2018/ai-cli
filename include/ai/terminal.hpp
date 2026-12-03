@@ -24,6 +24,7 @@ void set_color_enabled(bool enabled);
 bool is_color_enabled();
 bool is_stdout_tty();
 bool is_stdin_tty();
+int terminal_width();
 
 std::string colorize(const std::string& text, Color color);
 void print_banner(const std::string& provider, const std::string& model);

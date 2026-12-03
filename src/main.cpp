@@ -77,6 +77,7 @@ int main(int argc, char* argv[]) {
             opt.stream = args.stream;
             opt.show_usage = args.show_usage;
             opt.json_output = args.json_output;
+            opt.markdown = args.markdown;
             ReplSession repl(cm, http_client, opt, args.session_name, args.timeout_sec);
             repl.run();
             return 0;

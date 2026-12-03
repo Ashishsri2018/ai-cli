@@ -78,6 +78,7 @@ struct RequestOptions {
     std::string base_url;
     bool show_usage{false};
     bool json_output{false};
+    bool markdown{true};
 };
 
 struct HttpResponse {

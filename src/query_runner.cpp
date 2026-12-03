@@ -4,6 +4,7 @@
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include "ai/crypto.hpp"
+#include "ai/markdown.hpp"
 #include <iostream>
 
 namespace ai {
@@ -125,6 +126,7 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     opt.stream = args.stream;
     opt.show_usage = args.show_usage;
     opt.json_output = args.json_output;
+    opt.markdown = args.markdown;
 
     int timeout = args.timeout_sec > 0 ? args.timeout_sec : 0;
     std::string url = provider->get_endpoint(model, api_key, opt.stream);
@@ -144,13 +146,21 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     UsageInfo usage;
     if (opt.stream) {
         bool writing_to_file = !args.output_path.empty();
+        bool render_markdown = opt.markdown && !opt.json_output && !writing_to_file &&
+                               term::is_stdout_tty();
+        md::Options md_options;
+        md_options.color = term::is_color_enabled();
+        md_options.width = term::terminal_width();
+        md::Renderer display(std::cout, md_options);
         provider->reset_stream_state();
         std::string buffer;
         std::string collected;
         auto on_chunk = [&](const std::string& raw) {
             provider->process_stream_chunk(raw, buffer, [&](const std::string& token) {
                 collected += token;
-                if (!opt.json_output && !writing_to_file) {
+                if (render_markdown) {
+                    display.feed(token);
+                } else if (!opt.json_output && !writing_to_file) {
                     std::cout << token;
                     std::cout.flush();
                 }
@@ -160,6 +170,7 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
                                         : http_client.post_stream(url, headers, body, on_chunk);
         if (resp.success) on_chunk("\n");
         if (!resp.success) {
+            if (render_markdown) display.finish();
             term::print_error("Request failed: " + failure_message(resp));
             return false;
         }
@@ -171,6 +182,9 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         }
         if (writing_to_file) {
             if (!emit_output(collected, args.output_path)) return false;
+        } else if (render_markdown) {
+            display.finish();
+            std::cout << "\n";
         } else {
             std::cout << "\n";
         }
@@ -185,7 +199,16 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         return false;
     }
     if (opt.json_output) return emit_output(resp.body, args.output_path);
-    if (!emit_output(provider->extract_response_text(resp.body), args.output_path)) return false;
+    std::string response_text = provider->extract_response_text(resp.body);
+    if (opt.markdown && args.output_path.empty() && term::is_stdout_tty()) {
+        md::Options md_options;
+        md_options.color = term::is_color_enabled();
+        md_options.width = term::terminal_width();
+        md::Renderer display(std::cout, md_options);
+        display.render(response_text);
+    } else if (!emit_output(response_text, args.output_path)) {
+        return false;
+    }
     if (args.show_usage) term::print_usage(provider->extract_usage(resp.body));
     return true;
 }

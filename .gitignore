@@ -1,6 +1,6 @@
 # Binaries
-ai
-run_tests
+/ai
+/run_tests
 
 # Object files
 *.o

@@ -183,7 +183,8 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
         if (arg == "--concise") { args.concise = true; continue; }
         if (arg == "-c" || arg == "--chat") { force_chat = true; continue; }
         if (arg == "--no-stream") { args.stream = false; continue; }
-        if (arg == "--raw" || arg == "--no-color") { args.color = false; continue; }
+        if (arg == "--raw") { args.color = false; args.markdown = false; continue; }
+        if (arg == "--no-color") { args.color = false; continue; }
         if (arg == "--file") {
             if (!has_value(argc, argv, i)) {
                 args.error_message = "--file requires a path.";

@@ -126,3 +126,20 @@ AI_TEST(CliParserQuotaFlags) {
     ASSERT_STREQ(args_balance_all.provider.c_str(), "all");
 }
 
+
+AI_TEST(CliMarkdownAndColorFlags) {
+    const char* argv_raw[] = {"ai", "--raw", "hi"};
+    CliArgs raw = CliParser::parse(3, const_cast<char**>(argv_raw));
+    ASSERT_FALSE(raw.markdown);
+    ASSERT_FALSE(raw.color);
+
+    const char* argv_plain[] = {"ai", "--no-color", "hi"};
+    CliArgs plain = CliParser::parse(3, const_cast<char**>(argv_plain));
+    ASSERT_TRUE(plain.markdown);
+    ASSERT_FALSE(plain.color);
+
+    const char* argv_default[] = {"ai", "hi"};
+    CliArgs defaults = CliParser::parse(2, const_cast<char**>(argv_default));
+    ASSERT_TRUE(defaults.markdown);
+    ASSERT_TRUE(defaults.color);
+}

@@ -18,12 +18,13 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 - **REPL extras**: `/models`, `/model`, `/provider`, `/system`, `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`.
 - **Named sessions**: `ai --session work` resumes automatically; sessions are stored `0600` in `~/.config/ai/sessions/`. History is bounded (default 50 messages) to keep long chats fast.
 - **File & image input**: `--file`/`/file` attaches a size-limited text file; `--image`/`/image` attaches PNG/JPEG/GIF/WebP images (repeatable) with inline base64 for Gemini, OpenAI and Anthropic.
+- **Markdown-aware terminal output**: replies render headings, emphasis, lists, quotes, links and code blocks with ANSI styling when stdout is a TTY. Raw Markdown is preserved for pipes, `--json`, `--out`, `--raw`, and session history.
 - **JSON & scripting**: `--json` emits raw JSON (non-streaming) or a `{text, usage}` object (streaming); `--out file` writes responses to disk; `--dry-run` prints the fully redacted request without sending it.
 - **Health check**: `ai --doctor` validates config, permissions, provider, key and model locally.
 - **Efficiency**: decrypted API keys are cached per process (no repeated KDF), SSE buffers are consumed in a single pass, and curl handles are reused.
 - **Shell completions**: `ai --completion bash|zsh|fish`.
 - **Concise mode**: `--concise` applies a short-answer system prompt, temperature `0.2` and a 512-token cap for one query; the same values can be persisted with `--set system/temp/max-tokens`.
-- **Script-friendly**: `--raw`, `--no-stream`, `--timeout`, `--max-tokens`, friendly HTTP hints, correct non-zero exit codes on failures.
+- **Script-friendly**: `--raw` disables Markdown and ANSI colors; `--no-color` keeps Markdown layout without colors; `--no-stream`, `--timeout`, `--max-tokens`, friendly HTTP hints, and correct non-zero exit codes on failures.
 
 ---
 
@@ -223,7 +224,8 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 | `--completion <shell>` | | Print completion script |
 | `--list` | `-l` | Show configuration |
 | `--set` / `--del` | | Change configuration |
-| `--raw`, `--no-color` | | Disable ANSI colors |
+| `--raw` | | Plain output: disable Markdown and ANSI colors |
+| `--no-color` | | Keep Markdown layout, disable ANSI colors |
 | `--` | | End of options |
 | `--help` / `--version` | `-h` / `-v` | Help / version |
 
@@ -232,10 +234,10 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 ## Testing
 
 ```bash
-make test        # 69 unit tests
+make test        # 89 unit tests
 ```
 
-Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, and `-q all` decryption.
+Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, `-q all` decryption, and Markdown rendering, streaming, links, and ANSI sanitization.
 
 ---
 

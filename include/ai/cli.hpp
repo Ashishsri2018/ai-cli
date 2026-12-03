@@ -38,6 +38,7 @@ struct CliArgs {
     bool has_temperature{false};
     bool stream{true};
     bool color{true};
+    bool markdown{true};
     bool show_usage{false};
     std::string file_path;
     std::vector<std::string> image_paths;

@@ -16,6 +16,7 @@ SRCS = src/utils.cpp \
        src/provider_openai.cpp \
        src/provider_anthropic.cpp \
        src/terminal.cpp \
+       src/markdown.cpp \
        src/cli.cpp \
        src/repl.cpp \
        src/query_runner.cpp \
@@ -33,6 +34,7 @@ TEST_SRCS = tests/test_main.cpp \
             tests/test_session.cpp \
             tests/test_providers.cpp \
             tests/test_cli.cpp \
+            tests/test_markdown.cpp \
             tests/test_crypto.cpp \
             tests/test_regressions.cpp
 

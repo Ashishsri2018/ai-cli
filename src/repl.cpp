@@ -2,6 +2,7 @@
 #include "ai/query_runner.hpp"
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
+#include "ai/markdown.hpp"
 #include <iostream>
 #include <csignal>
 #include <filesystem>
@@ -300,11 +301,18 @@ void ReplSession::send_turn(const std::string& user_input) {
     UsageInfo turn_usage;
 
     if (options_.stream) {
+        bool render_markdown = options_.markdown && !options_.json_output && term::is_stdout_tty();
+        md::Options md_options;
+        md_options.color = term::is_color_enabled();
+        md_options.width = term::terminal_width();
+        md::Renderer display(std::cout, md_options);
         provider_->reset_stream_state();
         auto on_chunk = [&](const std::string& raw) {
             provider_->process_stream_chunk(raw, sse_buffer, [&](const std::string& token) {
                 assistant_reply += token;
-                if (!options_.json_output) {
+                if (render_markdown) {
+                    display.feed(token);
+                } else if (!options_.json_output) {
                     std::cout << token;
                     std::cout.flush();
                 }
@@ -316,6 +324,7 @@ void ReplSession::send_turn(const std::string& user_input) {
                                              : http_client_.post_stream(url, headers, body, on_chunk);
         if (resp.success) on_chunk("\n");
         if (!resp.success) {
+            if (render_markdown) display.finish();
             std::string reason = !resp.error.empty() ? resp.error
                                                      : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
             term::print_error("Request failed: " + utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code));
@@ -333,6 +342,9 @@ void ReplSession::send_turn(const std::string& user_input) {
                 result["usage"] = usage;
             }
             std::cout << result.dump() << "\n\n";
+        } else if (render_markdown) {
+            display.finish();
+            std::cout << "\n";
         } else {
             std::cout << "\n\n";
         }
@@ -347,8 +359,18 @@ void ReplSession::send_turn(const std::string& user_input) {
         }
         assistant_reply = provider_->extract_response_text(resp.body);
         turn_usage = provider_->extract_usage(resp.body);
-        if (options_.json_output) std::cout << resp.body << "\n\n";
-        else std::cout << assistant_reply << "\n\n";
+        if (options_.json_output) {
+            std::cout << resp.body << "\n\n";
+        } else if (options_.markdown && term::is_stdout_tty()) {
+            md::Options md_options;
+            md_options.color = term::is_color_enabled();
+            md_options.width = term::terminal_width();
+            md::Renderer display(std::cout, md_options);
+            display.render(assistant_reply);
+            std::cout << "\n";
+        } else {
+            std::cout << assistant_reply << "\n\n";
+        }
     }
 
     session_ = std::move(working);

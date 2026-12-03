@@ -1,6 +1,7 @@
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include <unistd.h>
+#include <sys/ioctl.h>
 
 namespace ai::term {
 
@@ -22,6 +23,14 @@ bool is_stdout_tty() {
 
 bool is_stdin_tty() {
     return isatty(fileno(stdin));
+}
+
+int terminal_width() {
+    struct winsize size {};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0) {
+        return static_cast<int>(size.ws_col);
+    }
+    return 80;
 }
 
 std::string colorize(const std::string& text, Color color) {
@@ -138,7 +147,8 @@ void print_help() {
               << "  --del <field> ...        Delete api/system/endpoint setting\n\n"
               << colorize("OTHER:", Color::Yellow) << "\n"
               << "  -c, --chat               Force interactive chat\n"
-              << "  --raw, --no-color        Disable ANSI colors (script friendly)\n"
+              << "  --raw                    Plain output (no Markdown, no ANSI colors)\n"
+              << "  --no-color               Keep Markdown layout without ANSI colors\n"
               << "  --completion <shell>     Print shell completion script (bash|zsh|fish)\n"
               << "  -h, --help               Show this help\n"
               << "  -v, --version            Show version\n"
