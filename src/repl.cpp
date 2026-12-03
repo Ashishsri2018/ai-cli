@@ -152,9 +152,19 @@ bool ReplSession::handle_command(const std::string& input) {
             term::print_info("Current provider: " + current_provider_name_);
         }
     } else if (token == "/system") {
-        session_.set_system_prompt(arg);
-        options_.system_prompt = arg;
-        term::print_success(arg.empty() ? "System prompt cleared." : "Updated system prompt.");
+        if (arg.empty()) {
+            const std::string& current = session_.get_system_prompt();
+            if (current.empty()) term::print_info("System prompt is not set.");
+            else term::print_info("Current system prompt: " + current);
+        } else if (arg == "\"\"" || arg == "''") {
+            session_.set_system_prompt("");
+            options_.system_prompt.clear();
+            term::print_success("System prompt cleared.");
+        } else {
+            session_.set_system_prompt(arg);
+            options_.system_prompt = arg;
+            term::print_success("Updated system prompt.");
+        }
     } else if (token == "/file") {
         std::string attachment;
         if (arg.empty()) {
@@ -262,10 +272,12 @@ bool ReplSession::handle_command(const std::string& input) {
     } else if (token == "/history") {
         term::print_info("Total messages in history: " + std::to_string(session_.size()));
     } else if (token == "/help") {
-        std::cout << "Commands: /help, /clear, /models, /model <name>, /provider <name>, /system <prompt>, "
+        std::cout << "Commands: /help, /clear, /models, /model <name>, /provider <name>, /system [prompt], "
                      "/file <path>, /image <path>, /json [on|off], /usage [on|off], /quota, "
                      "/save [name], /load [name], /sessions, /rename <name>, /delete <name>, "
-                     "/max-history <n>, /history, quit\n";
+                     "/max-history <n>, /history, quit\n"
+                     "/system with no prompt shows it; /system \"\" clears it.\n"
+                     "Prefix a message with // to send text starting with / (//command sends /command).\n";
     } else {
         term::print_error("Unknown command '" + token + "'. Type /help for available commands.");
     }
@@ -413,10 +425,10 @@ void ReplSession::run() {
     std::string pending;
     while (true) {
         if (g_interrupted) { std::cout << "\n"; break; }
-        std::cout << term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan);
-        if (!std::getline(std::cin, input)) break;
-        if (g_interrupted) { std::cout << "\n"; break; }
-        input = utils::trim(input);
+        std::string line;
+        if (!term::read_line(term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan), line)) break;
+        if (g_interrupted) break;
+        input = utils::trim(line);
         if (!input.empty() && input.back() == '\\') {
             pending += input.substr(0, input.size() - 1) + "\n";
             continue;
@@ -425,6 +437,10 @@ void ReplSession::run() {
         pending.clear();
         if (input.empty()) continue;
 
+        if (utils::starts_with(input, "//")) {
+            send_turn(input.substr(1));
+            continue;
+        }
         if (input[0] == '/' || input == "quit" || input == "exit") {
             if (!handle_command(input)) break;
             continue;

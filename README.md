@@ -15,7 +15,7 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 - **Bare flag inspection**: `ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -q`.
 - **Token usage** (`-u`): prompt/completion/cached/total counts in single queries and REPL (`/usage [on|off]`).
 - **Quota & balance** (`-q`, `--balance`): live DeepSeek balance, OpenRouter credits, key verification for Gemini/OpenAI/Anthropic/Groq, `ai -q all`.
-- **REPL extras**: `/models`, `/model`, `/provider`, `/system`, `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`.
+- **REPL extras**: `/models`, `/model`, `/provider`, `/system [prompt]` (`/system` shows it, `/system ""` clears it), `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`. Prefix a message with `//` to send text beginning with `/`; arrow keys, Home/End, Delete and Ctrl-A/E/K/U/W edit the current line.
 - **Named sessions**: `ai --session work` resumes automatically; sessions are stored `0600` in `~/.config/ai/sessions/`. History is bounded (default 50 messages) to keep long chats fast.
 - **File & image input**: `--file`/`/file` attaches a size-limited text file; `--image`/`/image` attaches PNG/JPEG/GIF/WebP images (repeatable) with inline base64 for Gemini, OpenAI and Anthropic.
 - **Markdown-aware terminal output**: replies render headings, emphasis, lists, quotes, links and code blocks with ANSI styling when stdout is a TTY. Raw Markdown is preserved for pipes, `--json`, `--out`, `--raw`, and session history.
