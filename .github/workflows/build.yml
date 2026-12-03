@@ -131,6 +131,7 @@ jobs:
             CXX="$TOOLCHAIN/bin/aarch64-linux-android24-clang++" \
             CXXFLAGS="-std=c++17 -O2 -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE" \
             LDFLAGS="-pie -static-libstdc++ -L$TERMUX_PREFIX/lib -lcurl -Wl,--allow-shlib-undefined -Wl,-z,max-page-size=16384 -Wl,-rpath,/data/data/com.termux/files/usr/lib"
+          "$TOOLCHAIN/bin/llvm-strip" --strip-all ai
           file ai
           file ai | grep -q 'ARM aarch64'
           readelf -l ai | grep -q '/system/bin/linker64'
