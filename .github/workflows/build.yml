@@ -21,8 +21,6 @@ jobs:
           - runner: ubuntu-22.04-arm
             asset: ai-linux-aarch64
     runs-on: ${{ matrix.runner }}
-    env:
-      CURL_VERSION: 8.14.1
     steps:
       - uses: actions/checkout@v4
 
@@ -30,32 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ make pkg-config ca-certificates \
-            libcurl4-openssl-dev libssl-dev zlib1g-dev libc-ares-dev
-
-      - name: Cache static libcurl
-        id: curl-cache
-        uses: actions/cache@v4
-        with:
-          path: .curl-static
-          key: curl-${{ env.CURL_VERSION }}-ares-${{ matrix.runner }}
-
-      - name: Build static libcurl
-        if: steps.curl-cache.outputs.cache-hit != 'true'
-        run: |
-          CURL_PREFIX="$GITHUB_WORKSPACE/.curl-static"
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "https://curl.se/download/curl-${CURL_VERSION}.tar.gz"
-          tar -xzf "curl-${CURL_VERSION}.tar.gz"
-          cd "curl-${CURL_VERSION}"
-          ./configure \
-            --prefix="$CURL_PREFIX" \
-            --disable-shared --enable-static \
-            --with-openssl --with-zlib --enable-ares \
-            --without-libpsl --without-nghttp2 --without-brotli \
-            --disable-ldap --disable-ldaps --disable-manual --disable-debug
-          make -j"$(nproc)"
-          make install
+            g++ make pkg-config ca-certificates libcurl4-openssl-dev
 
       - name: Build and test
         run: |
@@ -66,20 +39,19 @@ jobs:
           make -j"$(nproc)"
           make test
 
-      - name: Build static binary
+      - name: Build release binary
         run: |
-          CURL_PREFIX="$GITHUB_WORKSPACE/.curl-static"
-          CURL_STATIC_LIBS="$("$CURL_PREFIX/bin/curl-config" --static-libs)"
           make clean
           make -j"$(nproc)" \
             CXX=g++ \
-            CXXFLAGS="-std=c++17 -O2 -Iinclude -MMD -MP -DCURL_STATICLIB -ffunction-sections -fdata-sections" \
-            LDFLAGS="-static $CURL_STATIC_LIBS -lcares -lpthread -ldl -Wl,--gc-sections"
+            CXXFLAGS="-std=c++17 -Os -Iinclude -MMD -MP -ffunction-sections -fdata-sections -flto" \
+            LDFLAGS="-Wl,--gc-sections -flto -lcurl"
           strip --strip-all ai
           file ai
-          file ai | grep -q 'statically linked'
-          ldd ai 2>&1 || true
+          file ai | grep -q 'dynamically linked'
+          ldd ai
           ./ai --version
+          test "$(stat -c%s ai)" -lt 1500000
           mv ai "${{ matrix.asset }}"
 
       - name: Upload binary
@@ -129,17 +101,15 @@ jobs:
           make clean
           make -j"$(nproc)" \
             CXX="$TOOLCHAIN/bin/aarch64-linux-android24-clang++" \
-            CXXFLAGS="-std=c++17 -O2 -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE" \
-            LDFLAGS="-pie -static-libstdc++ -L$TERMUX_PREFIX/lib -lcurl -Wl,--allow-shlib-undefined -Wl,-z,max-page-size=16384 -Wl,-rpath,/data/data/com.termux/files/usr/lib"
+            CXXFLAGS="-std=c++17 -Os -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE -ffunction-sections -fdata-sections -flto" \
+            LDFLAGS="-pie -flto -L$TERMUX_PREFIX/lib -lcurl -Wl,--allow-shlib-undefined -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,-rpath,/data/data/com.termux/files/usr/lib"
           "$TOOLCHAIN/bin/llvm-strip" --strip-all ai
           file ai
           file ai | grep -q 'ARM aarch64'
           readelf -l ai | grep -q '/system/bin/linker64'
           readelf -d ai | grep -q 'libcurl.so'
-          if readelf -d ai | grep -q 'libc++_shared'; then
-            echo 'unexpected libc++_shared dependency' >&2
-            exit 1
-          fi
+          readelf -d ai | grep -q 'libc++_shared.so'
+          test "$(stat -c%s ai)" -lt 1500000
           mv ai ai-android-aarch64
 
       - name: Upload binary

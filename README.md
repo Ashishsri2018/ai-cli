@@ -31,16 +31,17 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 
 ### Prebuilt binaries
 
-Every `v*` release includes prebuilt Linux and Android/Termux binaries:
+Every `v*` release includes small, dynamically linked Linux and Android/Termux binaries. Dependencies are not bundled; install `libcurl` first:
 
 | Asset | Platform |
 | --- | --- |
-| `ai-linux-x86_64` | Linux x86-64 (static, no `libcurl` install required) |
-| `ai-linux-aarch64` | Linux ARM64 (static, no `libcurl` install required) |
-| `ai-android-aarch64` | Android/Termux ARM64 (requires `pkg install libcurl`) |
+| `ai-linux-x86_64` | Linux x86-64 (`libcurl4` / `libcurl`) |
+| `ai-linux-aarch64` | Linux ARM64 (`libcurl4` / `libcurl`) |
+| `ai-android-aarch64` | Android/Termux ARM64 (`pkg install libcurl`) |
 
 ```bash
 # Linux: pick the asset for your architecture
+sudo apt install libcurl4        # Debian/Ubuntu; use dnf/pacman on other distros
 curl -fL -o ai https://github.com/Ashishsri2018/ai-cli/releases/latest/download/ai-linux-x86_64
 chmod +x ai
 ./ai --version
