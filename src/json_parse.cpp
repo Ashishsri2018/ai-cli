@@ -1,7 +1,8 @@
 #include "ai/json.hpp"
-#include <charconv>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace ai {
@@ -138,9 +139,11 @@ struct JsonParser {
             if (pos >= src.size() || src[pos] < '0' || src[pos] > '9') { fail("Invalid number exponent"); return {}; }
             while (pos < src.size() && src[pos] >= '0' && src[pos] <= '9') ++pos;
         }
-        double value = 0.0;
-        auto result = std::from_chars(src.data() + start, src.data() + pos, value);
-        if (result.ec != std::errc{} || result.ptr != src.data() + pos || !std::isfinite(value)) {
+        std::string token(src.data() + start, pos - start);
+        errno = 0;
+        char* end = nullptr;
+        double value = std::strtod(token.c_str(), &end);
+        if (end != token.c_str() + token.size() || errno == ERANGE || !std::isfinite(value)) {
             fail("Invalid number");
             return {};
         }
