@@ -89,9 +89,68 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  android:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Android NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/android-ndk-r27c
+          key: android-ndk-r27c
+
+      - name: Download Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/android-ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/android-ndk.zip" -d "$RUNNER_TEMP"
+
+      - name: Fetch Termux libcurl
+        run: |
+          set -euo pipefail
+          BASE=https://packages.termux.dev/apt/termux-main
+          curl -fsSL "$BASE/dists/stable/main/binary-aarch64/Packages" -o "$RUNNER_TEMP/Packages"
+          FILENAME=$(awk '/^Package: libcurl$/{found=1} found && /^Filename: /{print $2; exit}' "$RUNNER_TEMP/Packages")
+          test -n "$FILENAME"
+          echo "Using $FILENAME"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/libcurl.deb" "$BASE/$FILENAME"
+          mkdir -p termux-sysroot
+          dpkg-deb -x "$RUNNER_TEMP/libcurl.deb" termux-sysroot
+
+      - name: Build Android/Termux binary
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$RUNNER_TEMP/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64"
+          TERMUX_PREFIX="$PWD/termux-sysroot/data/data/com.termux/files/usr"
+          make clean
+          make -j"$(nproc)" \
+            CXX="$TOOLCHAIN/bin/aarch64-linux-android24-clang++" \
+            CXXFLAGS="-std=c++17 -O2 -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE" \
+            LDFLAGS="-pie -static-libstdc++ -L$TERMUX_PREFIX/lib -lcurl -Wl,--allow-shlib-undefined -Wl,-z,max-page-size=16384 -Wl,-rpath,/data/data/com.termux/files/usr/lib"
+          file ai
+          file ai | grep -q 'ARM aarch64'
+          readelf -l ai | grep -q '/system/bin/linker64'
+          readelf -d ai | grep -q 'libcurl.so'
+          if readelf -d ai | grep -q 'libc++_shared'; then
+            echo 'unexpected libc++_shared dependency' >&2
+            exit 1
+          fi
+          mv ai ai-android-aarch64
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-android-aarch64
+          path: ai-android-aarch64
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -105,7 +164,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum ai-linux-x86_64 ai-linux-aarch64 > SHA256SUMS
+          sha256sum ai-linux-x86_64 ai-linux-aarch64 ai-android-aarch64 > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
@@ -116,8 +175,8 @@ jobs:
         run: |
           cd dist
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS --clobber
+            gh release upload "$TAG" ai-linux-x86_64 ai-linux-aarch64 ai-android-aarch64 SHA256SUMS --clobber
           else
-            gh release create "$TAG" ai-linux-x86_64 ai-linux-aarch64 SHA256SUMS \
+            gh release create "$TAG" ai-linux-x86_64 ai-linux-aarch64 ai-android-aarch64 SHA256SUMS \
               --title "$TAG" --generate-notes
           fi
