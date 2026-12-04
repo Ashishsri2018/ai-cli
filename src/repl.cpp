@@ -530,11 +530,19 @@ void ReplSession::run() {
 
     std::string input;
     std::string pending;
+    bool input_block_open = false;
     while (true) {
         if (g_interrupted) { std::cout << "\n"; break; }
         std::string line;
-        if (!term::read_line(term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan), line)) break;
-        if (g_interrupted) break;
+        if (!term::read_line(term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan),
+                             line, &input_block_open)) {
+            if (input_block_open) term::print_user_input_border();
+            break;
+        }
+        if (g_interrupted) {
+            if (input_block_open) term::print_user_input_border();
+            break;
+        }
         input = utils::trim(line);
         if (!input.empty() && input.back() == '\\') {
             pending += input.substr(0, input.size() - 1) + "\n";
@@ -542,6 +550,10 @@ void ReplSession::run() {
         }
         input = utils::trim(pending + input);
         pending.clear();
+        if (input_block_open) {
+            term::print_user_input_border();
+            input_block_open = false;
+        }
         if (input.empty()) continue;
 
         if (utils::starts_with(input, "//")) {

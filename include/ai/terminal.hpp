@@ -25,9 +25,10 @@ bool is_color_enabled();
 bool is_stdout_tty();
 bool is_stdin_tty();
 int terminal_width();
-bool read_line(const std::string& prompt, std::string& out);
+bool read_line(const std::string& prompt, std::string& out, bool* block_open = nullptr);
 
 std::string colorize(const std::string& text, Color color);
+void print_user_input_border();
 void print_banner(const std::string& provider, const std::string& model);
 void print_error(const std::string& msg);
 void print_success(const std::string& msg);

@@ -218,6 +218,8 @@ class LineEditor {
 public:
     explicit LineEditor(std::string prompt) : prompt_(std::move(prompt)) {}
 
+    void set_block_open(bool* block_open) { block_open_ = block_open; }
+
     bool read(std::string& out) {
         while (true) {
             char ch = 0;
@@ -280,12 +282,17 @@ private:
     void redraw() const {
         Rendered line = render_text(text_);
         Rendered tail = render_text(text_.substr(cursor_));
-        std::cout << "\r\033[K" << prompt_ << line.text;
+        std::cout << "\r\033[K" << prompt_ << colorize(line.text, Color::Green);
         if (tail.width > 0) std::cout << "\033[" << tail.width << "D";
         std::cout << std::flush;
     }
 
     void insert_text(const std::string& text) {
+        if (block_open_ && !*block_open_ && is_stdout_tty()) {
+            std::cout << "\r\033[K";
+            print_user_input_border();
+            *block_open_ = true;
+        }
         text_.insert(cursor_, text);
         cursor_ += text.size();
         redraw();
@@ -425,11 +432,12 @@ private:
     std::string prompt_;
     std::string text_;
     size_t cursor_{0};
+    bool* block_open_{nullptr};
 };
 
 } // namespace
 
-bool read_line(const std::string& prompt, std::string& out) {
+bool read_line(const std::string& prompt, std::string& out, bool* block_open) {
     out.clear();
     if (!is_stdin_tty()) return static_cast<bool>(std::getline(std::cin, out));
 
@@ -441,6 +449,7 @@ bool read_line(const std::string& prompt, std::string& out) {
 
     std::cout << prompt << std::flush;
     LineEditor editor(prompt);
+    if (block_open) editor.set_block_open(block_open);
     return editor.read(out);
 }
 
@@ -466,6 +475,16 @@ int terminal_width() {
         return static_cast<int>(size.ws_col);
     }
     return 80;
+}
+
+void print_user_input_border() {
+    if (!is_stdout_tty()) return;
+    int width = terminal_width() - 1;
+    if (width < 20) width = 20;
+    std::string rule;
+    rule.reserve(static_cast<size_t>(width) * 3);
+    for (int i = 0; i < width; ++i) rule += "─";
+    std::cout << colorize(rule, Color::Green) << "\n";
 }
 
 std::string colorize(const std::string& text, Color color) {
@@ -594,7 +613,7 @@ void print_help() {
 }
 
 void print_version() {
-    std::cout << "ai version 1.5.0 (C++17, zero runtime dependencies beyond libcurl)\n";
+    std::cout << "ai version 1.6.0 (C++17, zero runtime dependencies beyond libcurl)\n";
 }
 
 void print_completion(const std::string& shell) {
