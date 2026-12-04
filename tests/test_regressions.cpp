@@ -624,3 +624,48 @@ AI_TEST(SetProviderKeepsDefaultWhenKeyNotProvided) {
     ASSERT_STREQ(reloaded.get_default_provider().c_str(), "google");
     std::remove(path.c_str());
 }
+
+AI_TEST(CustomModelLimitsAppliedToQuery) {
+    std::string path = "/tmp/ai_test_model_limits_runtime.json";
+    std::remove(path.c_str());
+    const std::string content = R"({
+        "provider": {
+            "koda": {
+                "options": { "baseURL": "https://api.kado.so/v1" },
+                "models": {
+                    "koda_deepseek": {
+                        "limit": { "context": 131072, "input": 64000, "output": 2048 },
+                        "options": { "safety_identifier": "abc123" }
+                    }
+                }
+            }
+        }
+    })";
+    ASSERT_TRUE(utils::write_file(path, content));
+    ConfigManager cm(path);
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.response.body = R"({"choices":[{"message":{"content":"ok"}}]})";
+
+    CliArgs args;
+    args.provider = "koda";
+    args.model = "koda_deepseek";
+    args.query = "hi";
+    args.stream = false;
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::run_single_query(cm, mock, args);
+    args.query = std::string(300000, 'x');
+    bool oversized = QueryRunner::run_single_query(cm, mock, args);
+    std::cout.rdbuf(old);
+
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(oversized);
+    ASSERT_EQ(mock.bodies.size(), 1);
+    std::string error;
+    Json body = Json::parse(mock.bodies[0], error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_EQ(body.get("max_tokens").as_int(), 2048);
+}

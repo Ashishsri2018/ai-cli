@@ -22,6 +22,8 @@ public:
     const std::vector<ChatMessage>& get_messages() const;
     void set_messages(const std::vector<ChatMessage>& messages);
     void trim(size_t max_messages);
+    size_t estimated_tokens() const;
+    bool trim_to_token_budget(size_t max_tokens);
     std::string to_json() const;
     static ChatSession from_json(const std::string& json, std::string& error);
     void clear();

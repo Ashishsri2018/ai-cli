@@ -41,6 +41,32 @@ std::string provider_option_string(const Json& provider, const char* key) {
     return value;
 }
 
+int non_negative_int(const Json& value) {
+    int parsed = value.as_int();
+    return parsed > 0 ? parsed : 0;
+}
+
+ModelLimits parse_model_limits(const Json& model) {
+    ModelLimits limits;
+    const Json& limit = model.get("limit");
+    if (!limit.is_object()) return limits;
+    limits.context = non_negative_int(limit.get("context"));
+    limits.input = non_negative_int(limit.get("input"));
+    limits.output = non_negative_int(limit.get("output"));
+    return limits;
+}
+
+const Json* find_custom_model(const Json& models, const std::string& name) {
+    if (!models.is_object()) return nullptr;
+    auto it = models.obj_val_.find(name);
+    if (it != models.obj_val_.end()) return &it->second;
+    std::string norm = utils::to_lower(utils::trim(name));
+    for (const auto& [key, value] : models.obj_val_) {
+        if (utils::to_lower(utils::trim(key)) == norm) return &value;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 std::string ConfigManager::normalize_provider(const std::string& name) {
@@ -251,6 +277,26 @@ std::map<std::string, Json> ConfigManager::get_custom_provider_model_options(con
         if (model_options.is_object()) options[model] = model_options;
     }
     return options;
+}
+
+std::map<std::string, ModelLimits> ConfigManager::get_custom_provider_model_limits(const std::string& provider) const {
+    std::map<std::string, ModelLimits> limits;
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return limits;
+    const Json& models = config->get("models");
+    if (!models.is_object()) return limits;
+    for (const auto& [model, definition] : models.obj_val_) {
+        limits[model] = parse_model_limits(definition);
+    }
+    return limits;
+}
+
+ModelLimits ConfigManager::get_custom_provider_model_limits(const std::string& provider, const std::string& model) const {
+    ModelLimits limits;
+    const Json* config = find_custom_provider(config_.custom_providers, provider);
+    if (!config) return limits;
+    const Json* definition = find_custom_model(config->get("models"), model);
+    return definition ? parse_model_limits(*definition) : limits;
 }
 
 std::map<std::string, std::string> ConfigManager::get_custom_provider_headers(const std::string& provider) const {

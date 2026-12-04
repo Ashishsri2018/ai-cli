@@ -3,6 +3,7 @@
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
 #include "ai/markdown.hpp"
+#include <algorithm>
 #include <iostream>
 #include <csignal>
 #include <filesystem>
@@ -50,6 +51,36 @@ bool attach_file(const std::string& path, std::string& out) {
     return true;
 }
 
+int resolve_output_tokens(int requested, bool explicit_limit, const ModelLimits& limits) {
+    if (limits.output <= 0) return requested;
+    bool explicit_value = explicit_limit || (requested > 0 && requested != 4096);
+    if (!explicit_value || requested <= 0) return limits.output;
+    return std::min(requested, limits.output);
+}
+
+size_t prompt_token_budget(const ModelLimits& limits, int output_tokens) {
+    int budget = limits.context;
+    if (budget > 0 && output_tokens > 0 && output_tokens < budget) budget -= output_tokens;
+    if (limits.input > 0 && (budget <= 0 || limits.input < budget)) budget = limits.input;
+    return budget > 0 ? static_cast<size_t>(budget) : 0;
+}
+
+std::string preview_line(const std::string& text, size_t max_width = 96) {
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = utils::trim(text.substr(pos, end - pos));
+        if (!line.empty()) {
+            if (line.size() > max_width) line = line.substr(0, max_width - 3) + "...";
+            return line;
+        }
+        if (end == text.size()) break;
+        pos = end + 1;
+    }
+    return "";
+}
+
 } // namespace
 
 ReplSession::ReplSession(ConfigManager& config_mgr, IHttpClient& http_client,
@@ -58,6 +89,7 @@ ReplSession::ReplSession(ConfigManager& config_mgr, IHttpClient& http_client,
       session_name_(std::move(session_name)), timeout_sec_(timeout_sec) {
     if (!options_.system_prompt.empty()) session_.set_system_prompt(options_.system_prompt);
     if (options_.max_tokens <= 0) options_.max_tokens = config_mgr_.get_max_tokens();
+    base_max_tokens_ = options_.max_tokens;
 }
 
 std::string ReplSession::session_path() const {
@@ -85,10 +117,63 @@ bool ReplSession::load_session(const std::string& name) {
         return false;
     }
     session_ = std::move(loaded);
+    session_name_ = name;
     options_.system_prompt = session_.get_system_prompt();
     session_total_usage_ = UsageInfo{};
     last_turn_usage_ = UsageInfo{};
+    pending_file_.clear();
+    pending_images_.clear();
     return true;
+}
+
+void ReplSession::print_session_preview(const std::string& name) const {
+    const auto& messages = session_.get_messages();
+    if (messages.empty()) {
+        term::print_info("Session '" + name + "' has no messages yet.");
+        return;
+    }
+    const ChatMessage* first_user = nullptr;
+    const ChatMessage* latest = nullptr;
+    for (const auto& message : messages) {
+        if (message.content.empty()) continue;
+        if (!first_user && message.role == Role::User) first_user = &message;
+        latest = &message;
+    }
+    std::cout << term::colorize("  " + std::to_string(messages.size()) + " messages", term::Color::Dim) << "\n";
+    if (first_user) {
+        std::cout << term::colorize("  First:  ", term::Color::Dim)
+                  << preview_line(first_user->content) << "\n";
+    }
+    if (latest && latest != first_user) {
+        std::cout << term::colorize("  Latest: ", term::Color::Dim)
+                  << preview_line(latest->content) << "\n";
+    }
+}
+
+void ReplSession::start_new_chat(const std::string& name) {
+    std::string target = utils::trim(name);
+    if (!target.empty() && target != session_name_) {
+        std::error_code ec;
+        if (std::filesystem::exists(utils::get_session_path(target), ec) && !ec) {
+            term::print_error("Session '" + target + "' already exists. Use /load or choose another name.");
+            return;
+        }
+    }
+
+    if (!session_name_.empty() && !session_.empty()) save_session(session_name_);
+
+    if (!target.empty()) session_name_ = target;
+    else session_name_.clear();
+    session_.clear();
+    session_total_usage_ = UsageInfo{};
+    last_turn_usage_ = UsageInfo{};
+    pending_file_.clear();
+    pending_images_.clear();
+    if (session_name_.empty()) {
+        term::print_success("Started a new chat. Use /save <name> to save it.");
+    } else {
+        term::print_success("Started new chat '" + session_name_ + "'.");
+    }
 }
 
 bool ReplSession::check_and_update_provider() {
@@ -102,7 +187,13 @@ bool ReplSession::check_and_update_provider() {
     }
     provider_ = std::move(provider);
     if (options_.model.empty()) options_.model = config_mgr_.get_default_model(current_provider_name_);
+    apply_model_limits();
     return true;
+}
+
+void ReplSession::apply_model_limits() {
+    ModelLimits limits = config_mgr_.get_custom_provider_model_limits(current_provider_name_, options_.model);
+    options_.max_tokens = resolve_output_tokens(base_max_tokens_, options_.max_tokens_explicit, limits);
 }
 
 bool ReplSession::handle_command(const std::string& input) {
@@ -112,7 +203,9 @@ bool ReplSession::handle_command(const std::string& input) {
 
     if (token == "quit" || token == "exit" || token == "/quit" || token == "/exit") return false;
 
-    if (token == "/clear") {
+    if (token == "/new") {
+        start_new_chat(arg);
+    } else if (token == "/clear") {
         session_.clear();
         session_total_usage_ = UsageInfo{};
         last_turn_usage_ = UsageInfo{};
@@ -120,6 +213,7 @@ bool ReplSession::handle_command(const std::string& input) {
     } else if (token == "/model") {
         if (!arg.empty()) {
             options_.model = arg;
+            apply_model_limits();
             term::print_success("Switched model to: " + options_.model);
         } else {
             term::print_info("Current model: " + options_.model);
@@ -268,14 +362,18 @@ bool ReplSession::handle_command(const std::string& input) {
         if (save_session(name)) term::print_success("Saved session '" + name + "'.");
     } else if (token == "/load") {
         std::string name = arg.empty() ? (session_name_.empty() ? "default" : session_name_) : arg;
-        if (load_session(name)) term::print_success("Loaded session '" + name + "'.");
+        if (load_session(name)) {
+            term::print_success("Loaded session '" + name + "'.");
+            print_session_preview(name);
+        }
     } else if (token == "/history") {
         term::print_info("Total messages in history: " + std::to_string(session_.size()));
     } else if (token == "/help") {
-        std::cout << "Commands: /help, /clear, /models, /model <name>, /provider <name>, /system [prompt], "
+        std::cout << "Commands: /help, /new [name], /clear, /models, /model <name>, /provider <name>, /system [prompt], "
                      "/file <path>, /image <path>, /json [on|off], /usage [on|off], /quota, "
                      "/save [name], /load [name], /sessions, /rename <name>, /delete <name>, "
                      "/max-history <n>, /history, quit\n"
+                     "/new starts a fresh chat (and saves the current named session first).\n"
                      "/system with no prompt shows it; /system \"\" clears it.\n"
                      "Prefix a message with // to send text starting with / (//command sends /command).\n";
     } else {
@@ -303,6 +401,14 @@ void ReplSession::send_turn(const std::string& user_input) {
 
     ChatSession working = session_;
     working.add_user_message(message, images);
+
+    ModelLimits limits = config_mgr_.get_custom_provider_model_limits(current_provider_name_, options_.model);
+    size_t budget = prompt_token_budget(limits, options_.max_tokens);
+    if (budget > 0 && !working.trim_to_token_budget(budget)) {
+        term::print_error("Message is approximately " + std::to_string(working.estimated_tokens()) +
+                          " tokens, exceeding the model input limit of " + std::to_string(budget) + " tokens.");
+        return;
+    }
 
     std::string url = provider_->get_endpoint(options_.model, api_key, options_.stream);
     auto headers = provider_->get_headers(api_key);
@@ -407,6 +513,7 @@ void ReplSession::run() {
     g_interrupted = 0;
     std::signal(SIGINT, on_sigint);
     if (!check_and_update_provider()) return;
+    term::print_banner(current_provider_name_, options_.model);
     if (!session_name_.empty()) {
         std::string existing;
         if (utils::read_file(session_path(), existing)) {
@@ -416,10 +523,10 @@ void ReplSession::run() {
                 session_ = std::move(loaded);
                 options_.system_prompt = session_.get_system_prompt();
                 term::print_success("Resumed session '" + session_name_ + "'.");
+                print_session_preview(session_name_);
             }
         }
     }
-    term::print_banner(current_provider_name_, options_.model);
 
     std::string input;
     std::string pending;

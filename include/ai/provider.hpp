@@ -18,6 +18,7 @@ public:
     virtual ~LLMProvider() = default;
     virtual std::string get_name() const = 0;
     virtual std::string get_default_model() const = 0;
+    virtual ModelLimits get_model_limits(const std::string& /*model*/) const { return ModelLimits{}; }
     virtual std::string get_endpoint(const std::string& model, const std::string& api_key, bool stream) const = 0;
     virtual std::vector<std::string> get_headers(const std::string& api_key) const = 0;
     virtual std::string build_request_body(const ChatSession& session, const RequestOptions& options) const = 0;

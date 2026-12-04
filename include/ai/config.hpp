@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 #include "ai/json.hpp"
+#include "ai/types.hpp"
 
 namespace ai {
 
@@ -46,6 +47,8 @@ public:
     std::optional<std::string> get_custom_provider_base_url(const std::string& provider) const;
     std::string get_custom_provider_default_model(const std::string& provider) const;
     std::map<std::string, Json> get_custom_provider_model_options(const std::string& provider) const;
+    std::map<std::string, ModelLimits> get_custom_provider_model_limits(const std::string& provider) const;
+    ModelLimits get_custom_provider_model_limits(const std::string& provider, const std::string& model) const;
     std::map<std::string, std::string> get_custom_provider_headers(const std::string& provider) const;
     std::optional<std::string> get_custom_provider_api_key(const std::string& provider) const;
 

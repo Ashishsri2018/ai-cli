@@ -76,9 +76,21 @@ void handle_list_config(const ConfigManager& cm) {
             auto base_url = cm.get_custom_provider_base_url(name);
             std::cout << "  - " << name << ": "
                       << (base_url ? utils::redact_secrets(*base_url) : "(no baseURL)") << "\n";
-            auto model_options = cm.get_custom_provider_model_options(name);
-            for (const auto& entry : model_options) {
-                std::cout << "      model: " << entry.first << "\n";
+            auto model_limits = cm.get_custom_provider_model_limits(name);
+            for (const auto& entry : model_limits) {
+                std::cout << "      model: " << entry.first;
+                const ModelLimits& limits = entry.second;
+                if (!limits.empty()) {
+                    std::cout << " (";
+                    if (limits.context > 0) std::cout << "context=" << limits.context;
+                    if (limits.input > 0) std::cout << (limits.context > 0 ? ", " : "") << "input=" << limits.input;
+                    if (limits.output > 0) {
+                        std::cout << (limits.context > 0 || limits.input > 0 ? ", " : "")
+                                  << "output=" << limits.output;
+                    }
+                    std::cout << ")";
+                }
+                std::cout << "\n";
             }
         }
     }

@@ -10,10 +10,12 @@ public:
                             std::string default_model = "gpt-4o-mini",
                             std::string base_url = "https://api.openai.com/v1",
                             std::map<std::string, Json> model_options = {},
-                            std::map<std::string, std::string> extra_headers = {});
+                            std::map<std::string, std::string> extra_headers = {},
+                            std::map<std::string, ModelLimits> model_limits = {});
 
     std::string get_name() const override { return name_; }
     std::string get_default_model() const override { return default_model_; }
+    ModelLimits get_model_limits(const std::string& model) const override;
     std::string get_endpoint(const std::string& model, const std::string& api_key, bool stream) const override;
     std::vector<std::string> get_headers(const std::string& api_key) const override;
     std::string build_request_body(const ChatSession& session, const RequestOptions& options) const override;
@@ -29,6 +31,7 @@ private:
     std::string base_url_;
     std::map<std::string, Json> model_options_;
     std::map<std::string, std::string> extra_headers_;
+    std::map<std::string, ModelLimits> model_limits_;
 };
 
 } // namespace ai

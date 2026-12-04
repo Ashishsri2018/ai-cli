@@ -5,6 +5,7 @@
 #include "ai/utils.hpp"
 #include "ai/crypto.hpp"
 #include "ai/markdown.hpp"
+#include <algorithm>
 #include <iostream>
 
 namespace ai {
@@ -59,6 +60,59 @@ bool emit_output(const std::string& text, const std::string& output_path) {
     return true;
 }
 
+int resolve_output_tokens(int requested, bool explicit_limit, const ModelLimits& limits) {
+    if (limits.output <= 0) return requested;
+    bool explicit_value = explicit_limit || (requested > 0 && requested != 4096);
+    if (!explicit_value || requested <= 0) return limits.output;
+    return std::min(requested, limits.output);
+}
+
+size_t resolve_prompt_budget(const ModelLimits& limits, int output_tokens) {
+    int budget = limits.context;
+    if (budget > 0 && output_tokens > 0 && output_tokens < budget) budget -= output_tokens;
+    if (limits.input > 0 && (budget <= 0 || limits.input < budget)) budget = limits.input;
+    return budget > 0 ? static_cast<size_t>(budget) : 0;
+}
+
+bool check_prompt_budget(const ChatSession& session, const ModelLimits& limits,
+                         int output_tokens, std::string& error) {
+    size_t budget = resolve_prompt_budget(limits, output_tokens);
+    if (budget == 0 || session.estimated_tokens() <= budget) return true;
+    error = "Prompt is approximately " + std::to_string(session.estimated_tokens()) +
+            " tokens, exceeding the model input limit of " + std::to_string(budget) + " tokens.";
+    return false;
+}
+
+bool build_query_input(const CliArgs& args, std::string& full_query, std::vector<Attachment>& images) {
+    full_query = args.query;
+    if (!args.stdin_content.empty()) {
+        full_query = full_query.empty() ? args.stdin_content : args.stdin_content + "\n\n" + full_query;
+    }
+    if (!args.file_path.empty()) {
+        std::string file_content;
+        if (!utils::read_file(args.file_path, file_content, 256 * 1024)) {
+            term::print_error("Cannot read file: " + args.file_path);
+            return false;
+        }
+        if (utils::looks_binary(file_content)) {
+            term::print_error("File appears to be binary: " + args.file_path);
+            return false;
+        }
+        std::string attachment = "File: " + args.file_path + "\n```\n" + file_content + "\n```";
+        full_query = full_query.empty() ? attachment : full_query + "\n\n" + attachment;
+    }
+    for (const auto& path : args.image_paths) {
+        Attachment image;
+        std::string error;
+        if (!utils::load_image_attachment(path, image, error)) {
+            term::print_error(error);
+            return false;
+        }
+        images.push_back(std::move(image));
+    }
+    return true;
+}
+
 } // namespace
 
 bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, const CliArgs& args) {
@@ -79,38 +133,14 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     }
 
     std::string model = args.model.empty() ? cm.get_default_model(prov_name) : args.model;
+    ModelLimits limits = provider->get_model_limits(model);
     std::string sys_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
     double temp = args.has_temperature ? args.temperature : cm.get_temperature();
     ChatSession session(sys_prompt);
 
-    std::string full_query = args.query;
-    if (!args.stdin_content.empty()) {
-        full_query = full_query.empty() ? args.stdin_content : args.stdin_content + "\n\n" + full_query;
-    }
-    if (!args.file_path.empty()) {
-        std::string file_content;
-        if (!utils::read_file(args.file_path, file_content, 256 * 1024)) {
-            term::print_error("Cannot read file: " + args.file_path);
-            return false;
-        }
-        if (utils::looks_binary(file_content)) {
-            term::print_error("File appears to be binary: " + args.file_path);
-            return false;
-        }
-        std::string attachment = "File: " + args.file_path + "\n```\n" + file_content + "\n```";
-        full_query = full_query.empty() ? attachment : full_query + "\n\n" + attachment;
-    }
-
+    std::string full_query;
     std::vector<Attachment> images;
-    for (const auto& path : args.image_paths) {
-        Attachment image;
-        std::string error;
-        if (!utils::load_image_attachment(path, image, error)) {
-            term::print_error(error);
-            return false;
-        }
-        images.push_back(std::move(image));
-    }
+    if (!build_query_input(args, full_query, images)) return false;
 
     if (full_query.empty() && images.empty()) {
         term::print_error("Empty prompt.");
@@ -122,11 +152,19 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     opt.model = model;
     opt.system_prompt = sys_prompt;
     opt.temperature = temp;
-    opt.max_tokens = args.max_tokens > 0 ? args.max_tokens : cm.get_max_tokens();
+    opt.max_tokens_explicit = args.max_tokens > 0;
+    int requested_tokens = opt.max_tokens_explicit ? args.max_tokens : cm.get_max_tokens();
+    opt.max_tokens = resolve_output_tokens(requested_tokens, opt.max_tokens_explicit, limits);
     opt.stream = args.stream;
     opt.show_usage = args.show_usage;
     opt.json_output = args.json_output;
     opt.markdown = args.markdown;
+
+    std::string context_error;
+    if (!check_prompt_budget(session, limits, opt.max_tokens, context_error)) {
+        term::print_error(context_error);
+        return false;
+    }
 
     int timeout = args.timeout_sec > 0 ? args.timeout_sec : 0;
     std::string url = provider->get_endpoint(model, api_key, opt.stream);

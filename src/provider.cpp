@@ -58,7 +58,8 @@ std::unique_ptr<LLMProvider> ProviderFactory::create(const ConfigManager& config
         config.get_custom_provider_default_model(name),
         *base_url,
         config.get_custom_provider_model_options(name),
-        config.get_custom_provider_headers(name));
+        config.get_custom_provider_headers(name),
+        config.get_custom_provider_model_limits(name));
 }
 
 std::vector<std::string> ProviderFactory::get_supported_providers() {

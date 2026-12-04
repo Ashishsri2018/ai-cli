@@ -69,6 +69,14 @@ struct QuotaInfo {
     std::string error_message;
 };
 
+struct ModelLimits {
+    int context{0};
+    int input{0};
+    int output{0};
+
+    bool empty() const { return context <= 0 && input <= 0 && output <= 0; }
+};
+
 struct RequestOptions {
     std::string model;
     std::string system_prompt;
@@ -79,6 +87,7 @@ struct RequestOptions {
     bool show_usage{false};
     bool json_output{false};
     bool markdown{true};
+    bool max_tokens_explicit{false};
 };
 
 struct HttpResponse {

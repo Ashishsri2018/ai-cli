@@ -73,6 +73,7 @@ int main(int argc, char* argv[]) {
             opt.model = args.model;
             opt.system_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
             opt.temperature = args.has_temperature ? args.temperature : cm.get_temperature();
+            opt.max_tokens_explicit = args.max_tokens > 0;
             opt.max_tokens = args.max_tokens > 0 ? args.max_tokens : cm.get_max_tokens();
             opt.stream = args.stream;
             opt.show_usage = args.show_usage;

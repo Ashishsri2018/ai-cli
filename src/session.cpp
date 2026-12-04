@@ -4,6 +4,14 @@
 
 namespace ai {
 
+namespace {
+
+size_t text_tokens(const std::string& text) {
+    return (text.size() + 3) / 4;
+}
+
+} // namespace
+
 ChatSession::ChatSession(std::string system_prompt)
     : system_prompt_(std::move(system_prompt)) {}
 
@@ -47,6 +55,21 @@ void ChatSession::trim(size_t max_messages) {
     while (messages_.size() > max_messages && messages_.size() >= 2) {
         messages_.erase(messages_.begin(), messages_.begin() + 2);
     }
+}
+
+size_t ChatSession::estimated_tokens() const {
+    size_t total = text_tokens(system_prompt_);
+    for (const auto& msg : messages_) {
+        total += 4 + text_tokens(msg.content) + msg.attachments.size() * 1024;
+    }
+    return total;
+}
+
+bool ChatSession::trim_to_token_budget(size_t max_tokens) {
+    while (messages_.size() >= 3 && estimated_tokens() > max_tokens) {
+        messages_.erase(messages_.begin(), messages_.begin() + 2);
+    }
+    return estimated_tokens() <= max_tokens;
 }
 
 std::string ChatSession::to_json() const {

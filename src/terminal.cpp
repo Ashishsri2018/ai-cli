@@ -124,25 +124,307 @@ bool read_byte(char& out, int timeout_ms) {
     return count == 1;
 }
 
+bool read_escape_sequence(std::string& sequence) {
+    char next = 0;
+    if (!read_byte(next, 250)) return false;
+    sequence.assign(1, next);
+
+    if (next == 'O') {
+        char final = 0;
+        if (read_byte(final, 250)) sequence += final;
+        return true;
+    }
+    if (next != '[') return true;
+
+    char final = 0;
+    while (sequence.size() < 32 && read_byte(final, 250)) {
+        sequence += final;
+        if (final >= 0x40 && final <= 0x7E) break;
+    }
+    return true;
+}
+
+bool read_bracketed_paste(std::string& pasted) {
+    static const std::string end_marker = "\033[201~";
+    pasted.clear();
+    char next = 0;
+    while (read_byte(next, 2000)) {
+        pasted += next;
+        if (pasted.size() >= end_marker.size() &&
+            pasted.compare(pasted.size() - end_marker.size(), end_marker.size(), end_marker) == 0) {
+            pasted.resize(pasted.size() - end_marker.size());
+            return true;
+        }
+    }
+    return false;
+}
+
+void move_word_left_text(const std::string& text, size_t& cursor) {
+    while (cursor > 0 &&
+           std::isspace(static_cast<unsigned char>(text[prev_boundary(text, cursor)]))) {
+        cursor = prev_boundary(text, cursor);
+    }
+    while (cursor > 0 &&
+           !std::isspace(static_cast<unsigned char>(text[prev_boundary(text, cursor)]))) {
+        cursor = prev_boundary(text, cursor);
+    }
+}
+
+void move_word_right_text(const std::string& text, size_t& cursor) {
+    while (cursor < text.size() &&
+           std::isspace(static_cast<unsigned char>(text[cursor]))) {
+        cursor = next_boundary(text, cursor);
+    }
+    while (cursor < text.size() &&
+           !std::isspace(static_cast<unsigned char>(text[cursor]))) {
+        cursor = next_boundary(text, cursor);
+    }
+}
+
+bool word_move_modifier(const std::string& params) {
+    size_t semicolon = params.rfind(';');
+    if (semicolon == std::string::npos) return false;
+    int modifier = std::atoi(params.c_str() + semicolon + 1);
+    return modifier == 3 || modifier == 5 || modifier == 7 || modifier == 9;
+}
+
 class RawTerminal {
 public:
     RawTerminal() {
         if (tcgetattr(STDIN_FILENO, &saved_) != 0) return;
         struct termios raw = saved_;
-        raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO | ISIG));
-        raw.c_iflag &= static_cast<tcflag_t>(~(IXON | ICRNL));
+        cfmakeraw(&raw);
+        raw.c_oflag = saved_.c_oflag;
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
         active_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        if (active_) {
+            std::cout << "\033[?2004h" << std::flush;
+        }
     }
     ~RawTerminal() {
-        if (active_) tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+        if (!active_) return;
+        std::cout << "\033[?2004l" << std::flush;
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
     }
     bool active() const { return active_; }
 
 private:
     struct termios saved_{};
     bool active_{false};
+};
+
+class LineEditor {
+public:
+    explicit LineEditor(std::string prompt) : prompt_(std::move(prompt)) {}
+
+    bool read(std::string& out) {
+        while (true) {
+            char ch = 0;
+            ssize_t count = ::read(STDIN_FILENO, &ch, 1);
+            if (count < 0) {
+                if (errno != EINTR) {
+                    std::cout << "\n";
+                    return false;
+                }
+                std::cout << "\n";
+                out = text_;
+                return true;
+            }
+            if (count == 0) {
+                std::cout << "\n";
+                return false;
+            }
+
+            unsigned char byte = static_cast<unsigned char>(ch);
+            if (ch == '\r' || ch == '\n') {
+                std::cout << "\n";
+                out = text_;
+                return true;
+            }
+            if (ch == 0x03) {
+                std::cout << "\n";
+                out.clear();
+                std::raise(SIGINT);
+                return true;
+            }
+            if (ch == 0x7F || ch == 0x08) { erase_before(); continue; }
+            if (ch == 0x04) {
+                if (text_.empty()) {
+                    std::cout << "\n";
+                    return false;
+                }
+                erase_at();
+                continue;
+            }
+            if (ch == 0x01) { move_home(); continue; }
+            if (ch == 0x05) { move_end(); continue; }
+            if (ch == 0x02) { move_left(); continue; }
+            if (ch == 0x06) { move_right(); continue; }
+            if (ch == 0x0B) {
+                if (cursor_ < text_.size()) { text_.erase(cursor_); redraw(); }
+                continue;
+            }
+            if (ch == 0x15) {
+                if (cursor_ > 0) { text_.erase(0, cursor_); cursor_ = 0; redraw(); }
+                continue;
+            }
+            if (ch == 0x17) { erase_word_before(); continue; }
+            if (ch == 0x1B) { handle_escape(); continue; }
+            if (byte < 0x20) continue;
+            insert_utf8(byte);
+        }
+    }
+
+private:
+    void redraw() const {
+        Rendered line = render_text(text_);
+        Rendered tail = render_text(text_.substr(cursor_));
+        std::cout << "\r\033[K" << prompt_ << line.text;
+        if (tail.width > 0) std::cout << "\033[" << tail.width << "D";
+        std::cout << std::flush;
+    }
+
+    void insert_text(const std::string& text) {
+        text_.insert(cursor_, text);
+        cursor_ += text.size();
+        redraw();
+    }
+
+    void erase_before() {
+        if (cursor_ == 0) return;
+        size_t start = prev_boundary(text_, cursor_);
+        text_.erase(start, cursor_ - start);
+        cursor_ = start;
+        redraw();
+    }
+
+    void erase_at() {
+        if (cursor_ >= text_.size()) return;
+        size_t end = next_boundary(text_, cursor_);
+        text_.erase(cursor_, end - cursor_);
+        redraw();
+    }
+
+    void move_left() {
+        if (cursor_ == 0) return;
+        cursor_ = prev_boundary(text_, cursor_);
+        redraw();
+    }
+
+    void move_right() {
+        if (cursor_ >= text_.size()) return;
+        cursor_ = next_boundary(text_, cursor_);
+        redraw();
+    }
+
+    void move_home() { cursor_ = 0; redraw(); }
+    void move_end() { cursor_ = text_.size(); redraw(); }
+
+    void move_word_left() {
+        move_word_left_text(text_, cursor_);
+        redraw();
+    }
+
+    void move_word_right() {
+        move_word_right_text(text_, cursor_);
+        redraw();
+    }
+
+    void erase_word_before() {
+        size_t end = cursor_;
+        move_word_left_text(text_, cursor_);
+        if (cursor_ != end) {
+            text_.erase(cursor_, end - cursor_);
+            redraw();
+        }
+    }
+
+    void erase_word_after() {
+        size_t start = cursor_;
+        move_word_right_text(text_, cursor_);
+        if (cursor_ != start) {
+            text_.erase(start, cursor_ - start);
+            cursor_ = start;
+            redraw();
+        }
+    }
+
+    void handle_escape() {
+        std::string sequence;
+        if (!read_escape_sequence(sequence)) {
+            redraw();
+            return;
+        }
+        if (sequence.size() >= 2 && sequence[0] == 'O') {
+            char final = sequence.back();
+            if (final == 'D') move_left();
+            else if (final == 'C') move_right();
+            else if (final == 'H') move_home();
+            else if (final == 'F') move_end();
+            return;
+        }
+        if (sequence.size() < 2 || sequence[0] != '[') {
+            char key = sequence.empty() ? 0 : sequence[0];
+            if (key == 'b' || key == 'B') move_word_left();
+            else if (key == 'f' || key == 'F') move_word_right();
+            else if (key == 0x7F || key == 0x08) erase_word_before();
+            else redraw();
+            return;
+        }
+
+        char final = sequence.back();
+        std::string params = sequence.substr(1, sequence.size() - 2);
+        std::string first = params.substr(0, params.find(';'));
+        bool modified = word_move_modifier(params);
+
+        if (final == 'D') { if (modified) move_word_left(); else move_left(); }
+        else if (final == 'C') { if (modified) move_word_right(); else move_right(); }
+        else if (final == 'H') move_home();
+        else if (final == 'F') move_end();
+        else if (final == '~') {
+            if (params == "200") {
+                std::string pasted;
+                read_bracketed_paste(pasted);
+                if (!pasted.empty()) {
+                    pasted = utils::replace_all(pasted, "\r\n", "\n");
+                    pasted = utils::replace_all(pasted, "\r", "\n");
+                    insert_text(pasted);
+                } else {
+                    redraw();
+                }
+            } else if (first == "3") {
+                if (modified) erase_word_after(); else erase_at();
+            } else if (first == "1" || first == "7") {
+                move_home();
+            } else if (first == "4" || first == "8") {
+                move_end();
+            }
+        }
+    }
+
+    void insert_utf8(unsigned char lead) {
+        size_t length = 1;
+        if ((lead & 0xE0) == 0xC0) length = 2;
+        else if ((lead & 0xF0) == 0xE0) length = 3;
+        else if ((lead & 0xF8) == 0xF0) length = 4;
+
+        std::string sequence(1, static_cast<char>(lead));
+        for (size_t i = 1; i < length; ++i) {
+            char continuation = 0;
+            if (!read_byte(continuation, 250) ||
+                (static_cast<unsigned char>(continuation) & 0xC0) != 0x80) {
+                redraw();
+                return;
+            }
+            sequence += continuation;
+        }
+        insert_text(sequence);
+    }
+
+    std::string prompt_;
+    std::string text_;
+    size_t cursor_{0};
 };
 
 } // namespace
@@ -158,156 +440,8 @@ bool read_line(const std::string& prompt, std::string& out) {
     }
 
     std::cout << prompt << std::flush;
-    size_t cursor = 0;
-
-    auto redraw = [&]() {
-        Rendered line = render_text(out);
-        Rendered tail = render_text(out.substr(cursor));
-        std::cout << "\r\033[K" << prompt << line.text;
-        if (tail.width > 0) std::cout << "\033[" << tail.width << "D";
-        std::cout << std::flush;
-    };
-
-    auto insert_text = [&](const std::string& text) {
-        out.insert(cursor, text);
-        cursor += text.size();
-        redraw();
-    };
-
-    auto erase_before = [&]() {
-        if (cursor == 0) return;
-        size_t start = prev_boundary(out, cursor);
-        out.erase(start, cursor - start);
-        cursor = start;
-        redraw();
-    };
-
-    auto erase_at = [&]() {
-        if (cursor >= out.size()) return;
-        size_t end = next_boundary(out, cursor);
-        out.erase(cursor, end - cursor);
-        redraw();
-    };
-
-    auto move_left = [&]() {
-        if (cursor == 0) return;
-        cursor = prev_boundary(out, cursor);
-        redraw();
-    };
-
-    auto move_right = [&]() {
-        if (cursor >= out.size()) return;
-        cursor = next_boundary(out, cursor);
-        redraw();
-    };
-
-    auto handle_escape = [&]() {
-        char next = 0;
-        if (!read_byte(next, 30)) {
-            redraw();
-            return;
-        }
-        if (next == 'O') {
-            char final = 0;
-            if (!read_byte(final, 30)) { redraw(); return; }
-            if (final == 'D') move_left();
-            else if (final == 'C') move_right();
-            else if (final == 'H') { cursor = 0; redraw(); }
-            else if (final == 'F') { cursor = out.size(); redraw(); }
-            return;
-        }
-        if (next != '[') { redraw(); return; }
-
-        std::string params;
-        char final = 0;
-        bool complete = false;
-        while (read_byte(final, 30)) {
-            if (final >= 0x40 && final <= 0x7E) { complete = true; break; }
-            if (params.size() < 16) params += final;
-        }
-        if (!complete) return;
-
-        if (final == 'D') move_left();
-        else if (final == 'C') move_right();
-        else if (final == 'H') { cursor = 0; redraw(); }
-        else if (final == 'F') { cursor = out.size(); redraw(); }
-        else if (final == '~') {
-            if (params == "3") erase_at();
-            else if (params == "1" || params == "7") { cursor = 0; redraw(); }
-            else if (params == "4" || params == "8") { cursor = out.size(); redraw(); }
-        }
-    };
-
-    while (true) {
-        char ch = 0;
-        ssize_t count = ::read(STDIN_FILENO, &ch, 1);
-        if (count < 0) {
-            if (errno == EINTR) { std::cout << "\n"; return true; }
-            std::cout << "\n";
-            return false;
-        }
-        if (count == 0) { std::cout << "\n"; return false; }
-
-        unsigned char byte = static_cast<unsigned char>(ch);
-        if (ch == '\r' || ch == '\n') { std::cout << "\n"; return true; }
-        if (ch == 0x03) {
-            std::cout << "\n";
-            std::raise(SIGINT);
-            return true;
-        }
-        if (ch == 0x7F || ch == 0x08) { erase_before(); continue; }
-        if (ch == 0x04) {
-            if (out.empty()) { std::cout << "\n"; return false; }
-            erase_at();
-            continue;
-        }
-        if (ch == 0x01) { cursor = 0; redraw(); continue; }
-        if (ch == 0x05) { cursor = out.size(); redraw(); continue; }
-        if (ch == 0x02) { move_left(); continue; }
-        if (ch == 0x06) { move_right(); continue; }
-        if (ch == 0x0B) {
-            if (cursor < out.size()) { out.erase(cursor); redraw(); }
-            continue;
-        }
-        if (ch == 0x15) {
-            if (cursor > 0) { out.erase(0, cursor); cursor = 0; redraw(); }
-            continue;
-        }
-        if (ch == 0x17) {
-            size_t end = cursor;
-            while (cursor > 0 &&
-                   std::isspace(static_cast<unsigned char>(out[prev_boundary(out, cursor)]))) {
-                cursor = prev_boundary(out, cursor);
-            }
-            while (cursor > 0 &&
-                   !std::isspace(static_cast<unsigned char>(out[prev_boundary(out, cursor)]))) {
-                cursor = prev_boundary(out, cursor);
-            }
-            if (cursor != end) { out.erase(cursor, end - cursor); redraw(); }
-            continue;
-        }
-        if (ch == 0x1B) { handle_escape(); continue; }
-        if (byte < 0x20) continue;
-
-        size_t length = 1;
-        if ((byte & 0xE0) == 0xC0) length = 2;
-        else if ((byte & 0xF0) == 0xE0) length = 3;
-        else if ((byte & 0xF8) == 0xF0) length = 4;
-
-        std::string sequence(1, ch);
-        bool complete = true;
-        for (size_t i = 1; i < length; ++i) {
-            char continuation = 0;
-            if (!read_byte(continuation, 30) ||
-                (static_cast<unsigned char>(continuation) & 0xC0) != 0x80) {
-                complete = false;
-                break;
-            }
-            sequence += continuation;
-        }
-        if (complete) insert_text(sequence);
-        else redraw();
-    }
+    LineEditor editor(prompt);
+    return editor.read(out);
 }
 
 void set_color_enabled(bool enabled) {
@@ -356,7 +490,7 @@ void print_banner(const std::string& provider, const std::string& model) {
     std::cout << colorize("🤖 AI Terminal Assistant", Color::Cyan)
               << " (" << colorize("Provider: " + provider, Color::Dim)
               << " | " << colorize("Model: " + model, Color::Dim) << ")\n"
-              << colorize("Commands: /help, /clear, /models, /model <name>, /provider <name>, /system [prompt], /file, /image, /json, /usage, /quota, /save, /load, /sessions, quit. Prefix // to send slash text.", Color::Dim)
+              << colorize("Commands: /help, /new [name], /clear, /models, /model <name>, /provider <name>, /system [prompt], /file, /image, /json, /usage, /quota, /save, /load, /sessions, quit. Prefix // to send slash text.", Color::Dim)
               << "\n\n";
 }
 

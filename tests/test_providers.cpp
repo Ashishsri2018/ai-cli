@@ -302,6 +302,11 @@ AI_TEST(CustomProviderFromConfig) {
                 },
                 "models": {
                     "koda_deepseek": {
+                        "limit": {
+                            "context": 131072,
+                            "input": 64000,
+                            "output": 2048
+                        },
                         "options": {
                             "safety_identifier": "abc123"
                         }
@@ -332,6 +337,18 @@ AI_TEST(CustomProviderFromConfig) {
     ASSERT_TRUE(error.empty());
     ASSERT_STREQ(body.get("model").as_string().c_str(), "koda_deepseek");
     ASSERT_STREQ(body.get("safety_identifier").as_string().c_str(), "abc123");
+    ASSERT_EQ(body.get("max_tokens").as_int(), 2048);
+
+    options.max_tokens = 1024;
+    options.max_tokens_explicit = true;
+    body = Json::parse(provider->build_request_body(session, options), error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_EQ(body.get("max_tokens").as_int(), 1024);
+
+    options.max_tokens = 8192;
+    body = Json::parse(provider->build_request_body(session, options), error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_EQ(body.get("max_tokens").as_int(), 2048);
 
     auto providers = ProviderFactory::get_supported_providers(cm);
     ASSERT_TRUE(std::find(providers.begin(), providers.end(), "koda") != providers.end());

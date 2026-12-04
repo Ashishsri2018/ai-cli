@@ -22,3 +22,19 @@ AI_TEST(SessionManagement) {
     ASSERT_TRUE(session.empty());
     ASSERT_STREQ(session.get_system_prompt().c_str(), "You are a helpful assistant.");
 }
+
+AI_TEST(SessionTokenBudgetTrimsOldPairs) {
+    ChatSession session;
+    for (int i = 0; i < 10; ++i) {
+        session.add_user_message("12345678");
+        session.add_assistant_message("12345678");
+    }
+    ASSERT_TRUE(session.trim_to_token_budget(30));
+    ASSERT_EQ(session.size(), 4);
+    ASSERT_STREQ(session.get_messages()[2].content.c_str(), "12345678");
+
+    ChatSession oversized;
+    oversized.add_user_message(std::string(400, 'x'));
+    ASSERT_FALSE(oversized.trim_to_token_budget(10));
+    ASSERT_EQ(oversized.size(), 1);
+}

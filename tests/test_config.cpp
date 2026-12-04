@@ -65,6 +65,11 @@ AI_TEST(ConfigCustomProviders) {
                 },
                 "models": {
                     "koda_deepseek": {
+                        "limit": {
+                            "context": 131072,
+                            "input": 64000,
+                            "output": 32768
+                        },
                         "options": {
                             "safety_identifier": "59182edd2d722579c7ba21f0b3ae22ca0d47128e722b3b1a28ff7e180581dbb9"
                         }
@@ -91,6 +96,14 @@ AI_TEST(ConfigCustomProviders) {
     ASSERT_EQ(options.size(), 1);
     ASSERT_STREQ(options["koda_deepseek"].get("safety_identifier").as_string().c_str(),
                  "59182edd2d722579c7ba21f0b3ae22ca0d47128e722b3b1a28ff7e180581dbb9");
+
+    ModelLimits limits = cm.get_custom_provider_model_limits("koda", "koda_deepseek");
+    ASSERT_EQ(limits.context, 131072);
+    ASSERT_EQ(limits.input, 64000);
+    ASSERT_EQ(limits.output, 32768);
+    auto all_limits = cm.get_custom_provider_model_limits("koda");
+    ASSERT_EQ(all_limits.size(), 1);
+    ASSERT_EQ(all_limits["koda_deepseek"].output, 32768);
 
     ASSERT_TRUE(cm.save());
     ConfigManager cm2(temp_cfg);

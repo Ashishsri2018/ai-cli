@@ -1,13 +1,43 @@
 #include "ai/provider_openai.hpp"
 #include "ai/utils.hpp"
+#include <algorithm>
 
 namespace ai {
 
+namespace {
+
+ModelLimits find_model_limits(const std::map<std::string, ModelLimits>& limits, const std::string& model) {
+    auto it = limits.find(model);
+    if (it != limits.end()) return it->second;
+    std::string norm = utils::to_lower(utils::trim(model));
+    for (const auto& [name, value] : limits) {
+        if (utils::to_lower(utils::trim(name)) == norm) return value;
+    }
+    return ModelLimits{};
+}
+
+int effective_output_tokens(const RequestOptions& options, const ModelLimits& limits) {
+    int max_tokens = options.max_tokens > 0 ? options.max_tokens : 4096;
+    if (limits.output <= 0) return max_tokens;
+    bool explicit_value = options.max_tokens_explicit ||
+                          (options.max_tokens > 0 && options.max_tokens != 4096);
+    if (!explicit_value || options.max_tokens <= 0) return limits.output;
+    return std::min(max_tokens, limits.output);
+}
+
+} // namespace
+
 OpenAIProvider::OpenAIProvider(std::string name, std::string default_model, std::string base_url,
                                std::map<std::string, Json> model_options,
-                               std::map<std::string, std::string> extra_headers)
+                               std::map<std::string, std::string> extra_headers,
+                               std::map<std::string, ModelLimits> model_limits)
     : name_(std::move(name)), default_model_(std::move(default_model)), base_url_(std::move(base_url)),
-      model_options_(std::move(model_options)), extra_headers_(std::move(extra_headers)) {}
+      model_options_(std::move(model_options)), extra_headers_(std::move(extra_headers)),
+      model_limits_(std::move(model_limits)) {}
+
+ModelLimits OpenAIProvider::get_model_limits(const std::string& model) const {
+    return find_model_limits(model_limits_, model);
+}
 
 std::string OpenAIProvider::get_endpoint(const std::string&, const std::string&, bool) const {
     if (utils::ends_with(base_url_, "/chat/completions")) return base_url_;
@@ -40,6 +70,12 @@ std::string OpenAIProvider::build_request_body(const ChatSession& session, const
         Json stream_options = Json::object();
         stream_options["include_usage"] = true;
         root["stream_options"] = stream_options;
+    }
+
+    ModelLimits limits = get_model_limits(model);
+    if (limits.output > 0 || options.max_tokens_explicit) {
+        int max_output = effective_output_tokens(options, limits);
+        root[reasoning ? "max_completion_tokens" : "max_tokens"] = max_output;
     }
 
     Json messages = Json::array();
