@@ -594,7 +594,7 @@ void print_help() {
 }
 
 void print_version() {
-    std::cout << "ai version 1.4.0 (C++17, zero runtime dependencies beyond libcurl)\n";
+    std::cout << "ai version 1.5.0 (C++17, zero runtime dependencies beyond libcurl)\n";
 }
 
 void print_completion(const std::string& shell) {
