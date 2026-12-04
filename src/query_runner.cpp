@@ -186,6 +186,13 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         bool writing_to_file = !args.output_path.empty();
         bool render_markdown = opt.markdown && !opt.json_output && !writing_to_file &&
                                term::is_stdout_tty();
+        bool show_border = term::is_color_enabled() && !opt.json_output && !writing_to_file;
+        bool border_open = false;
+        auto open_border = [&]() {
+            if (!show_border || border_open) return;
+            term::print_horizontal_border();
+            border_open = true;
+        };
         md::Options md_options;
         md_options.color = term::is_color_enabled();
         md_options.width = term::terminal_width();
@@ -196,6 +203,7 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         auto on_chunk = [&](const std::string& raw) {
             provider->process_stream_chunk(raw, buffer, [&](const std::string& token) {
                 collected += token;
+                open_border();
                 if (render_markdown) {
                     display.feed(token);
                 } else if (!opt.json_output && !writing_to_file) {
@@ -209,6 +217,7 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         if (resp.success) on_chunk("\n");
         if (!resp.success) {
             if (render_markdown) display.finish();
+            if (border_open) term::print_horizontal_border();
             term::print_error("Request failed: " + failure_message(resp));
             return false;
         }
@@ -222,8 +231,10 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
             if (!emit_output(collected, args.output_path)) return false;
         } else if (render_markdown) {
             display.finish();
-            std::cout << "\n";
-        } else {
+        }
+        if (border_open) {
+            term::print_horizontal_border();
+        } else if (!writing_to_file && !opt.json_output) {
             std::cout << "\n";
         }
         if (args.show_usage) term::print_usage(usage);
@@ -239,11 +250,14 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     if (opt.json_output) return emit_output(resp.body, args.output_path);
     std::string response_text = provider->extract_response_text(resp.body);
     if (opt.markdown && args.output_path.empty() && term::is_stdout_tty()) {
+        bool show_border = term::is_color_enabled();
+        if (show_border) term::print_horizontal_border();
         md::Options md_options;
         md_options.color = term::is_color_enabled();
         md_options.width = term::terminal_width();
         md::Renderer display(std::cout, md_options);
         display.render(response_text);
+        if (show_border) term::print_horizontal_border();
     } else if (!emit_output(response_text, args.output_path)) {
         return false;
     }

@@ -536,11 +536,11 @@ void ReplSession::run() {
         std::string line;
         if (!term::read_line(term::colorize(pending.empty() ? "> " : "...> ", term::Color::Cyan),
                              line, &input_block_open)) {
-            if (input_block_open) term::print_user_input_border();
+            if (input_block_open) term::print_horizontal_border();
             break;
         }
         if (g_interrupted) {
-            if (input_block_open) term::print_user_input_border();
+            if (input_block_open) term::print_horizontal_border();
             break;
         }
         input = utils::trim(line);
@@ -551,7 +551,7 @@ void ReplSession::run() {
         input = utils::trim(pending + input);
         pending.clear();
         if (input_block_open) {
-            term::print_user_input_border();
+            term::print_horizontal_border();
             input_block_open = false;
         }
         if (input.empty()) continue;

@@ -290,7 +290,7 @@ private:
     void insert_text(const std::string& text) {
         if (block_open_ && !*block_open_ && is_stdout_tty()) {
             std::cout << "\r\033[K";
-            print_user_input_border();
+            print_horizontal_border();
             *block_open_ = true;
         }
         text_.insert(cursor_, text);
@@ -477,7 +477,7 @@ int terminal_width() {
     return 80;
 }
 
-void print_user_input_border() {
+void print_horizontal_border() {
     if (!is_stdout_tty()) return;
     int width = terminal_width() - 1;
     if (width < 20) width = 20;
