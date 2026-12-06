@@ -318,6 +318,18 @@ AI_TEST(RedactionAndSseLineSplitting) {
     ASSERT_TRUE(header.find("AIzaSyShouldNotAppear") == std::string::npos);
     ASSERT_TRUE(header.find("x-goog-api-key: ***") != std::string::npos);
 
+    std::string json = R"({"apiKey":"sk-proj-SHOULD_NOT_LEAK","model":"gpt-4o"})";
+    std::string json_redacted = utils::redact_secrets(json);
+    ASSERT_TRUE(json_redacted.find("sk-proj-SHOULD_NOT_LEAK") == std::string::npos);
+    ASSERT_TRUE(json_redacted.find("\"apiKey\":\"***\"") != std::string::npos);
+    ASSERT_TRUE(json_redacted.find("\"model\":\"gpt-4o\"") != std::string::npos);
+
+    std::string token_json = R"({"access_token": "tok-12345", "ok": true})";
+    std::string token_redacted = utils::redact_secrets(token_json);
+    ASSERT_TRUE(token_redacted.find("tok-12345") == std::string::npos);
+    ASSERT_TRUE(token_redacted.find("\"access_token\": \"***\"") != std::string::npos);
+    ASSERT_TRUE(token_redacted.find("\"ok\": true") != std::string::npos);
+
     std::string buffer = "data: first\r\ndata: second\r\n";
     std::string line;
     ASSERT_TRUE(utils::next_sse_line(buffer, line));

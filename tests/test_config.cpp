@@ -1,6 +1,7 @@
 #include "test_runner.hpp"
 #include "ai/config.hpp"
 #include "ai/utils.hpp"
+#include "ai/version.hpp"
 
 using namespace ai;
 
@@ -50,6 +51,29 @@ AI_TEST(ConfigSystemPromptAndTemperature) {
     ConfigManager cm2(temp_cfg);
     ASSERT_STREQ(cm2.get_system_prompt().c_str(), "Omit conversational filler.");
     ASSERT_NEAR(cm2.get_temperature(), 0.35, 0.001);
+}
+
+AI_TEST(ConfigUserAgent) {
+    std::string temp_cfg = "/tmp/ai_test_user_agent.json";
+    std::remove(temp_cfg.c_str());
+    ConfigManager cm(temp_cfg);
+
+    ASSERT_TRUE(cm.get_config().user_agent.empty());
+    ASSERT_STREQ(cm.get_user_agent().c_str(), default_user_agent().c_str());
+
+    cm.set_user_agent("MyAgent/2.0");
+    ASSERT_STREQ(cm.get_user_agent().c_str(), "MyAgent/2.0");
+    ASSERT_TRUE(cm.save());
+
+    ConfigManager cm2(temp_cfg);
+    ASSERT_STREQ(cm2.get_config().user_agent.c_str(), "MyAgent/2.0");
+    ASSERT_STREQ(cm2.get_user_agent().c_str(), "MyAgent/2.0");
+
+    cm2.set_user_agent("");
+    ASSERT_TRUE(cm2.save());
+    ConfigManager cm3(temp_cfg);
+    ASSERT_TRUE(cm3.get_config().user_agent.empty());
+    ASSERT_STREQ(cm3.get_user_agent().c_str(), default_user_agent().c_str());
 }
 
 AI_TEST(ConfigCustomProviders) {

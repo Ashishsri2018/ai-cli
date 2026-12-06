@@ -127,6 +127,30 @@ AI_TEST(CliParserQuotaFlags) {
 }
 
 
+AI_TEST(CliParserUserAgentFlag) {
+    const char* argv_show[] = {"ai", "--ua"};
+    CliArgs args_show = CliParser::parse(2, const_cast<char**>(argv_show));
+    ASSERT_EQ(static_cast<int>(args_show.mode), static_cast<int>(CliMode::ShowUserAgent));
+
+    const char* argv_set[] = {"ai", "--ua", "MyAgent/2.0"};
+    CliArgs args_set = CliParser::parse(3, const_cast<char**>(argv_set));
+    ASSERT_EQ(static_cast<int>(args_set.mode), static_cast<int>(CliMode::SetUserAgent));
+    ASSERT_TRUE(args_set.has_user_agent);
+    ASSERT_STREQ(args_set.user_agent.c_str(), "MyAgent/2.0");
+
+    const char* argv_alias[] = {"ai", "--user-agent", "Alias/1.0"};
+    CliArgs args_alias = CliParser::parse(3, const_cast<char**>(argv_alias));
+    ASSERT_EQ(static_cast<int>(args_alias.mode), static_cast<int>(CliMode::SetUserAgent));
+    ASSERT_STREQ(args_alias.user_agent.c_str(), "Alias/1.0");
+
+    const char* argv_query[] = {"ai", "--ua", "MyAgent/2.0", "hello"};
+    CliArgs args_query = CliParser::parse(4, const_cast<char**>(argv_query));
+    ASSERT_EQ(static_cast<int>(args_query.mode), static_cast<int>(CliMode::Query));
+    ASSERT_TRUE(args_query.has_user_agent);
+    ASSERT_STREQ(args_query.user_agent.c_str(), "MyAgent/2.0");
+    ASSERT_STREQ(args_query.query.c_str(), "hello");
+}
+
 AI_TEST(CliMarkdownAndColorFlags) {
     const char* argv_raw[] = {"ai", "--raw", "hi"};
     CliArgs raw = CliParser::parse(3, const_cast<char**>(argv_raw));

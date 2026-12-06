@@ -5,6 +5,24 @@
 
 using namespace ai;
 
+namespace {
+
+std::string to_hex(const std::vector<uint8_t>& bytes) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    for (uint8_t b : bytes) {
+        out.push_back(digits[b >> 4]);
+        out.push_back(digits[b & 0x0F]);
+    }
+    return out;
+}
+
+std::vector<uint8_t> to_bytes(const std::string& text) {
+    return std::vector<uint8_t>(text.begin(), text.end());
+}
+
+} // namespace
+
 AI_TEST(CryptoSha256) {
     ASSERT_STREQ(crypto::sha256_hex("").c_str(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     ASSERT_STREQ(crypto::sha256_hex("hello").c_str(), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
@@ -29,6 +47,22 @@ AI_TEST(CryptoSha256HighBitBytes) {
     ASSERT_EQ(hash_80.size(), 64);
     // Must differ from empty-string hash
     ASSERT_TRUE(hash_80 != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
+AI_TEST(CryptoHmacSha256KnownAnswer) {
+    auto mac = crypto::hmac_sha256(to_bytes("key"), to_bytes("The quick brown fox jumps over the lazy dog"));
+    ASSERT_STREQ(to_hex(mac).c_str(), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
+}
+
+AI_TEST(CryptoPbkdf2KnownAnswers) {
+    auto password = to_bytes("password");
+    auto salt = to_bytes("salt");
+    ASSERT_STREQ(to_hex(crypto::pbkdf2_sha256(password, salt, 1, 32)).c_str(),
+                 "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    ASSERT_STREQ(to_hex(crypto::pbkdf2_sha256(password, salt, 2, 32)).c_str(),
+                 "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+    ASSERT_STREQ(to_hex(crypto::pbkdf2_sha256(password, salt, 4096, 32)).c_str(),
+                 "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
 }
 
 AI_TEST(CryptoBase64Roundtrip) {

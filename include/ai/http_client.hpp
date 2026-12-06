@@ -4,6 +4,7 @@
 #include <vector>
 #include <functional>
 #include "ai/types.hpp"
+#include "ai/version.hpp"
 
 namespace ai {
 
@@ -30,7 +31,7 @@ public:
 
 class CurlHttpClient : public IHttpClient {
 public:
-    CurlHttpClient();
+    explicit CurlHttpClient(std::string user_agent = default_user_agent());
     ~CurlHttpClient() override;
     CurlHttpClient(const CurlHttpClient&) = delete;
     CurlHttpClient& operator=(const CurlHttpClient&) = delete;
@@ -52,6 +53,7 @@ public:
 
 private:
     void* handle_{nullptr};
+    std::string user_agent_;
 };
 
 } // namespace ai

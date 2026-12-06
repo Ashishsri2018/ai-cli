@@ -1,6 +1,7 @@
 #include "ai/config.hpp"
 #include "ai/utils.hpp"
 #include "ai/crypto.hpp"
+#include "ai/version.hpp"
 #include <cctype>
 #include <cmath>
 
@@ -87,6 +88,7 @@ void ConfigManager::init_defaults() {
     config_.default_models["ollama"] = "llama3.2";
     config_.custom_endpoints["ollama"] = "http://localhost:11434/v1";
     config_.system_prompt = "";
+    config_.user_agent = "";
     config_.temperature = 0.7;
     config_.max_tokens = 4096;
     config_.max_history = 50;
@@ -123,6 +125,7 @@ bool ConfigManager::load() {
         config_.custom_providers = root["providers"];
     }
     if (root.has("system_prompt")) config_.system_prompt = root["system_prompt"].as_string("");
+    if (root.has("user_agent")) config_.user_agent = utils::trim(root["user_agent"].as_string(""));
     if (root.has("temperature")) {
         double temp = root["temperature"].as_number(0.7);
         if (std::isfinite(temp) && temp >= 0.0 && temp <= 2.0) config_.temperature = temp;
@@ -155,6 +158,7 @@ bool ConfigManager::save() {
         root["provider"] = config_.custom_providers;
     }
     root["system_prompt"] = config_.system_prompt;
+    if (!config_.user_agent.empty()) root["user_agent"] = config_.user_agent;
     root["temperature"] = config_.temperature;
     root["max_tokens"] = config_.max_tokens;
     root["max_history"] = config_.max_history;
@@ -325,6 +329,11 @@ std::optional<std::string> ConfigManager::get_custom_provider_api_key(const std:
 
 void ConfigManager::set_system_prompt(const std::string& prompt) { config_.system_prompt = utils::trim(prompt); }
 std::string ConfigManager::get_system_prompt() const { return config_.system_prompt; }
+
+void ConfigManager::set_user_agent(const std::string& user_agent) { config_.user_agent = utils::trim(user_agent); }
+std::string ConfigManager::get_user_agent() const {
+    return config_.user_agent.empty() ? default_user_agent() : config_.user_agent;
+}
 
 void ConfigManager::set_temperature(double temp) {
     config_.temperature = (std::isfinite(temp) && temp >= 0.0 && temp <= 2.0) ? temp : 0.7;

@@ -1,8 +1,10 @@
 #include "ai/http_client.hpp"
 #include "ai/utils.hpp"
 #include <curl/curl.h>
+#include <algorithm>
 #include <mutex>
 #include <exception>
+#include <utility>
 
 namespace ai {
 
@@ -11,7 +13,8 @@ std::once_flag curl_init_flag_;
 void curl_global_cleanup_handler() { curl_global_cleanup(); }
 } // namespace
 
-CurlHttpClient::CurlHttpClient() {
+CurlHttpClient::CurlHttpClient(std::string user_agent) : user_agent_(std::move(user_agent)) {
+    if (user_agent_.empty()) user_agent_ = default_user_agent();
     std::call_once(curl_init_flag_, []() {
         curl_global_init(CURL_GLOBAL_DEFAULT);
         std::atexit(curl_global_cleanup_handler);
@@ -31,6 +34,8 @@ size_t write_string_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     return total_size;
 }
 
+constexpr size_t kMaxBufferedStreamBody = 1024 * 1024;
+
 struct StreamContext {
     StreamChunkCallback callback;
     std::string full_response;
@@ -40,10 +45,13 @@ struct StreamContext {
 size_t write_stream_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t total_size = size * nmemb;
     auto* ctx = static_cast<StreamContext*>(userp);
-    std::string chunk(static_cast<char*>(contents), total_size);
-    ctx->full_response.append(chunk);
+    if (ctx->full_response.size() < kMaxBufferedStreamBody) {
+        size_t room = kMaxBufferedStreamBody - ctx->full_response.size();
+        ctx->full_response.append(static_cast<char*>(contents), std::min(total_size, room));
+    }
     if (ctx->callback) {
         try {
+            std::string chunk(static_cast<char*>(contents), total_size);
             ctx->callback(chunk);
         } catch (...) {
             ctx->error = std::current_exception();
@@ -59,7 +67,7 @@ struct CurlSlistGuard {
 };
 
 void init_curl_common(CURL* curl, const std::string& url, curl_slist* slist,
-                      int timeout_sec, char* error_buffer) {
+                      int timeout_sec, char* error_buffer, const std::string& user_agent) {
     curl_easy_reset(curl);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
@@ -72,7 +80,8 @@ void init_curl_common(CURL* curl, const std::string& url, curl_slist* slist,
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ai-cli/1.1");
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent.c_str());
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
 }
 
@@ -96,7 +105,7 @@ HttpResponse CurlHttpClient::get(const std::string& url, const std::vector<std::
     CurlSlistGuard slist_guard;
     for (const auto& h : headers) slist_guard.list = curl_slist_append(slist_guard.list, h.c_str());
 
-    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer);
+    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer, user_agent_);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_string_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp.body);
@@ -118,7 +127,7 @@ HttpResponse CurlHttpClient::post(const std::string& url, const std::vector<std:
     CurlSlistGuard slist_guard;
     for (const auto& h : headers) slist_guard.list = curl_slist_append(slist_guard.list, h.c_str());
 
-    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer);
+    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer, user_agent_);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
@@ -142,7 +151,7 @@ HttpResponse CurlHttpClient::post_stream(const std::string& url, const std::vect
     CurlSlistGuard slist_guard;
     for (const auto& h : headers) slist_guard.list = curl_slist_append(slist_guard.list, h.c_str());
 
-    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer);
+    init_curl_common(curl, url, slist_guard.list, timeout_sec, error_buffer, user_agent_);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));

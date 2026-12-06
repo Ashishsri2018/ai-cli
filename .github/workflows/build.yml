@@ -44,7 +44,7 @@ jobs:
           make clean
           make -j"$(nproc)" \
             CXX=g++ \
-            CXXFLAGS="-std=c++17 -Os -Iinclude -MMD -MP -ffunction-sections -fdata-sections -flto" \
+            CXXFLAGS="-std=c++17 -Os -Iinclude -MMD -MP -ffunction-sections -fdata-sections -flto -DNDEBUG" \
             LDFLAGS="-Wl,--gc-sections -flto -lcurl"
           strip --strip-all ai
           file ai
@@ -60,6 +60,51 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
           if-no-files-found: error
+
+  sanitizers:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ make pkg-config ca-certificates libcurl4-openssl-dev
+
+      - name: Build and test with ASan and UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          mkdir -p "$HOME/.config/ai"
+          printf '{}\n' > "$HOME/.config/ai/config.json"
+          chmod 600 "$HOME/.config/ai/config.json"
+          make clean
+          make -j"$(nproc)" run_tests \
+            CXXFLAGS="-std=c++17 -Wall -Wextra -O1 -g -Iinclude -MMD -MP -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-lcurl -fsanitize=address,undefined"
+          ./run_tests
+
+  clang:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make pkg-config ca-certificates libcurl4-openssl-dev
+
+      - name: Build and test with Clang
+        run: |
+          mkdir -p "$HOME/.config/ai"
+          printf '{}\n' > "$HOME/.config/ai/config.json"
+          chmod 600 "$HOME/.config/ai/config.json"
+          make clean
+          make -j"$(nproc)" CXX=clang++
+          make test CXX=clang++
 
   android:
     if: github.event_name != 'pull_request'
@@ -101,7 +146,7 @@ jobs:
           make clean
           make -j"$(nproc)" \
             CXX="$TOOLCHAIN/bin/aarch64-linux-android24-clang++" \
-            CXXFLAGS="-std=c++17 -Os -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE -ffunction-sections -fdata-sections -flto" \
+            CXXFLAGS="-std=c++17 -Os -Iinclude -I$TERMUX_PREFIX/include -MMD -MP -fPIE -ffunction-sections -fdata-sections -flto -DNDEBUG" \
             LDFLAGS="-pie -flto -L$TERMUX_PREFIX/lib -lcurl -Wl,--allow-shlib-undefined -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,-rpath,/data/data/com.termux/files/usr/lib"
           "$TOOLCHAIN/bin/llvm-strip" --strip-all ai
           file ai

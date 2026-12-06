@@ -18,6 +18,8 @@ enum class CliMode {
     SetSystemPrompt,
     ShowTemperature,
     SetTemperature,
+    ShowUserAgent,
+    SetUserAgent,
     CheckQuota,
     Doctor,
     Completion,
@@ -34,6 +36,8 @@ struct CliArgs {
     std::string model;
     std::string system_prompt;
     bool has_system_prompt{false};
+    std::string user_agent;
+    bool has_user_agent{false};
     double temperature{0.7};
     bool has_temperature{false};
     bool stream{true};

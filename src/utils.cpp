@@ -90,9 +90,72 @@ std::string get_session_path(const std::string& name) {
     return get_sessions_dir() + "/" + safe + ".json";
 }
 
+namespace {
+
+bool is_sensitive_json_key(const std::string& key) {
+    std::string lower;
+    lower.reserve(key.size());
+    for (char c : key) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    static const char* keys[] = {"key", "api_key", "apikey", "api-key", "x-api-key",
+                                 "x-goog-api-key", "token", "access_token", "accesstoken",
+                                 "authorization", "secret", "client_secret", "password"};
+    for (const char* candidate : keys) {
+        if (lower == candidate) return true;
+    }
+    return false;
+}
+
+void redact_json_pairs(std::string& text) {
+    size_t pos = 0;
+    while ((pos = text.find_first_of("\"'", pos)) != std::string::npos) {
+        char quote = text[pos];
+        size_t name_end = text.find(quote, pos + 1);
+        if (name_end == std::string::npos) break;
+        std::string name = text.substr(pos + 1, name_end - pos - 1);
+        size_t cursor = name_end + 1;
+        while (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor]))) ++cursor;
+        if (cursor >= text.size() || text[cursor] != ':' || !is_sensitive_json_key(name)) {
+            pos = name_end + 1;
+            continue;
+        }
+        ++cursor;
+        while (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor]))) ++cursor;
+        if (cursor >= text.size()) break;
+        if (text[cursor] == '"' || text[cursor] == '\'') {
+            char value_quote = text[cursor];
+            size_t value_start = cursor + 1;
+            size_t i = value_start;
+            bool closed = false;
+            while (i < text.size()) {
+                if (text[i] == '\\') { i += 2; continue; }
+                if (text[i] == value_quote) { closed = true; break; }
+                ++i;
+            }
+            if (!closed) {
+                pos = name_end + 1;
+                continue;
+            }
+            text.replace(value_start, i - value_start, "***");
+            pos = value_start + 3;
+        } else {
+            size_t value_start = cursor;
+            size_t i = cursor;
+            while (i < text.size() && text[i] != ',' && text[i] != '}' && text[i] != ']' &&
+                   text[i] != '\r' && text[i] != '\n') ++i;
+            size_t value_end = i;
+            while (value_end > value_start && std::isspace(static_cast<unsigned char>(text[value_end - 1]))) --value_end;
+            if (value_end > value_start) text.replace(value_start, value_end - value_start, "***");
+            pos = value_start + 3;
+        }
+    }
+}
+
+} // namespace
+
 std::string redact_secrets(const std::string& text) {
     static const char* markers[] = {"key=", "api_key=", "apikey=", "token=", "access_token="};
     std::string result = text;
+    redact_json_pairs(result);
     for (const char* marker : markers) {
         size_t pos = 0;
         while ((pos = result.find(marker, pos)) != std::string::npos) {

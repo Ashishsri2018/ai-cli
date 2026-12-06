@@ -43,12 +43,27 @@ int main(int argc, char* argv[]) {
             term::print_error("Configuration is invalid (" + cm.load_error() + "). Fix or remove " +
                               utils::get_config_file_path() + "; changes will not be saved until then.");
         }
-        CurlHttpClient http_client;
+        if (args.has_user_agent) {
+            if (args.user_agent.find_first_of("\r\n") != std::string::npos) {
+                term::print_error("Invalid User-Agent: newline characters are not allowed.");
+                return 2;
+            }
+            cm.set_user_agent(args.user_agent);
+            if (!cm.save()) {
+                term::print_error("Could not write configuration ('" + utils::get_config_file_path() + "'). Changes were not saved.");
+                return 1;
+            }
+            if (args.mode == CliMode::SetUserAgent) {
+                term::print_success("Saved User-Agent: " + cm.get_user_agent());
+                return 0;
+            }
+        }
+        CurlHttpClient http_client(cm.get_user_agent());
 
         if (args.mode == CliMode::ListConfig || args.mode == CliMode::SetConfig ||
             args.mode == CliMode::DelConfig || args.mode == CliMode::ShowSystemPrompt ||
             args.mode == CliMode::SetSystemPrompt || args.mode == CliMode::ShowTemperature ||
-            args.mode == CliMode::SetTemperature) {
+            args.mode == CliMode::SetTemperature || args.mode == CliMode::ShowUserAgent) {
             QueryRunner::handle_config_command(cm, args, http_client);
             return 0;
         }

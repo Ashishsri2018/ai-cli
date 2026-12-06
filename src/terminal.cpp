@@ -1,5 +1,6 @@
 #include "ai/terminal.hpp"
 #include "ai/utils.hpp"
+#include "ai/version.hpp"
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -582,6 +583,7 @@ void print_help() {
               << "  -m, --model [name]       Select model; omit name to list remote models\n"
               << "  -s, --system [prompt]    Show/set the default system prompt\n"
               << "  -t, --temperature [val]  Show/set temperature (0..2; default 0.7)\n"
+              << "  --ua [string]            Show/set HTTP User-Agent (default " << default_user_agent() << ")\n"
               << "  -u, --usage              Show token usage for this query\n"
               << "  --no-stream              Disable token streaming\n"
               << "  --timeout <sec>          Override request timeout\n"
@@ -613,11 +615,11 @@ void print_help() {
 }
 
 void print_version() {
-    std::cout << "ai version 1.6.0 (C++17, zero runtime dependencies beyond libcurl)\n";
+    std::cout << "ai version " << kVersion << " (C++17, zero runtime dependencies beyond libcurl)\n";
 }
 
 void print_completion(const std::string& shell) {
-    const std::string flags = "-p --provider -m --model -s --system -t --temperature -u --usage "
+    const std::string flags = "-p --provider -m --model -s --system -t --temperature --ua --user-agent -u --usage "
                               "-q --quota --balance -c --chat --no-stream --raw --no-color "
                               "--file --image --out --session --timeout --max-tokens --json --dry-run --doctor --concise "
                               "--completion --set --del --list --help --version";
@@ -630,7 +632,7 @@ void print_completion(const std::string& shell) {
         std::cout << "#compdef ai\n_arguments '*: :->args' \\\n"
                   << "  '-p[provider]' '-m[model]' '-s[system prompt]' '-t[temperature]' \\\n"
                   << "  '-u[show usage]' '-q[quota]' '-c[chat]' \\\n"
-                  << "  '--provider=' '--model=' '--system=' '--temperature=' \\\n"
+                  << "  '--provider=' '--model=' '--system=' '--temperature=' '--ua=' '--user-agent=' \\\n"
                   << "  '--file=' '--session=' '--timeout=' '--completion=' \\\n"
                   << "  '--no-stream' '--raw' '--list' '--set' '--del' '--help' '--version'\n";
     } else if (shell == "fish") {
@@ -642,6 +644,7 @@ void print_completion(const std::string& shell) {
         }
         std::cout << "complete -c ai -s p -d 'Provider'\ncomplete -c ai -s m -d 'Model'\n"
                   << "complete -c ai -s s -d 'System prompt'\ncomplete -c ai -s t -d 'Temperature'\n"
+                  << "complete -c ai -l ua -d 'User-Agent'\n"
                   << "complete -c ai -s q -d 'Quota'\ncomplete -c ai -s u -d 'Usage'\n"
                   << "complete -c ai -s c -d 'Chat'\n";
     }

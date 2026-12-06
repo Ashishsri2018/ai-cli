@@ -123,6 +123,8 @@ ai -s                      # show default system prompt
 ai -s "Omit filler."       # persist a new default system prompt
 ai -t                      # show temperature
 ai -t 0.3                  # persist a new temperature (0..2)
+ai --ua                    # show HTTP User-Agent
+ai --ua "MyAgent/2.0"      # persist a custom User-Agent (empty resets to default)
 ai -q                      # quota/balance for default provider
 ai -q all                  # check every provider with a configured key
 ```
@@ -139,6 +141,7 @@ ai --set temp 0.5
 ai --set max-tokens 2048
 ai --set max-history 40
 ai --set endpoint "http://localhost:11434/v1" ollama
+ai --ua "MyAgent/2.0"      # User-Agent stored as "user_agent" in config.json
 
 # Persist concise defaults (short-answer system prompt, low temperature, small cap)
 ai --set system "Answer concisely and directly. No greetings, filler, or restating the question."
@@ -213,6 +216,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 | `--models [provider]` | | Fetch remote model list |
 | `--system [prompt]` | `-s` | Show or persist system prompt |
 | `--temperature [val]` | `-t` | Show or persist temperature (0..2) |
+| `--ua [string]` | | Show or persist HTTP User-Agent |
 | `--usage` | `-u` | Show token usage |
 | `--quota [provider]` | `-q` | Quota / balance (`all` for every key) |
 | `--balance [provider]` | | Alias for `--quota` |
@@ -241,7 +245,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 ## Testing
 
 ```bash
-make test        # 89 unit tests
+make test        # 95 unit tests
 ```
 
 Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, `-q all` decryption, and Markdown rendering, streaming, links, and ANSI sanitization.

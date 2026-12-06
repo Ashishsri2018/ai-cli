@@ -47,6 +47,8 @@ void handle_list_config(const ConfigManager& cm) {
     std::cout << "Config File      : " << term::colorize(utils::get_config_file_path(), term::Color::Dim) << "\n";
     std::cout << "Default Provider : " << term::colorize(cfg.default_provider, term::Color::Cyan) << "\n";
     std::cout << "Default System Prompt: " << (cfg.system_prompt.empty() ? term::colorize("(none)", term::Color::Dim) : term::colorize("\"" + cfg.system_prompt + "\"", term::Color::Green)) << "\n";
+    std::cout << "User-Agent      : " << term::colorize(cm.get_user_agent(), term::Color::Cyan)
+              << (cfg.user_agent.empty() ? term::colorize(" (default)", term::Color::Dim) : "") << "\n";
     std::cout << "Default Temperature: " << term::colorize(std::to_string(cfg.temperature), term::Color::Cyan) << "\n";
     std::cout << "Max Tokens      : " << term::colorize(std::to_string(cfg.max_tokens), term::Color::Cyan) << "\n";
     std::cout << "Max History     : " << term::colorize(std::to_string(cfg.max_history), term::Color::Cyan) << "\n";
@@ -258,6 +260,9 @@ void QueryRunner::handle_config_command(ConfigManager& cm, const CliArgs& args, 
         term::print_success("Saved default system prompt: \"" + args.system_prompt + "\"");
     } else if (args.mode == CliMode::ShowTemperature) {
         std::cout << "Current Temperature: " << term::colorize(std::to_string(cm.get_temperature()), term::Color::Cyan) << "\n";
+    } else if (args.mode == CliMode::ShowUserAgent) {
+        std::cout << "Current User-Agent: " << term::colorize(cm.get_user_agent(), term::Color::Cyan)
+                  << (cm.get_config().user_agent.empty() ? term::colorize(" (default)", term::Color::Dim) : "") << "\n";
     } else if (args.mode == CliMode::SetTemperature) {
         cm.set_temperature(args.temperature);
         if (!save_or_error(cm)) return;

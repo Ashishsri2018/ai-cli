@@ -15,6 +15,7 @@ struct Config {
     std::map<std::string, std::string> api_keys;
     std::map<std::string, std::string> custom_endpoints;
     std::string system_prompt{""};
+    std::string user_agent{""};
     double temperature{0.7};
     int max_tokens{4096};
     int max_history{50};
@@ -54,6 +55,9 @@ public:
 
     void set_system_prompt(const std::string& prompt);
     std::string get_system_prompt() const;
+
+    void set_user_agent(const std::string& user_agent);
+    std::string get_user_agent() const;
 
     void set_temperature(double temp);
     double get_temperature() const;

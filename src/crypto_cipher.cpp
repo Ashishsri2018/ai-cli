@@ -1,6 +1,6 @@
 #include "ai/crypto.hpp"
-#include <sstream>
-#include <iomanip>
+#include "crypto_detail.hpp"
+#include <array>
 #include <cstring>
 #include <algorithm>
 
@@ -29,66 +29,144 @@ const uint32_t K[64] = {
 
 const char kBase64Chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+struct Sha256State {
+    uint32_t state[8];
+    uint8_t block[64];
+    uint64_t total_bits;
+    size_t used;
+
+    void init() {
+        static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+        std::memcpy(state, iv, sizeof(state));
+        total_bits = 0;
+        used = 0;
+    }
+
+    void transform(const uint8_t* chunk) {
+        uint32_t w[64];
+        for (int t = 0; t < 16; ++t) {
+            w[t] = (static_cast<uint32_t>(chunk[t * 4]) << 24) |
+                   (static_cast<uint32_t>(chunk[t * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(chunk[t * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(chunk[t * 4 + 3]);
+        }
+        for (int t = 16; t < 64; ++t) w[t] = theta1(w[t - 2]) + w[t - 7] + theta0(w[t - 15]) + w[t - 16];
+        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+        for (int t = 0; t < 64; ++t) {
+            uint32_t t1 = h + sig1(e) + ch(e, f, g) + K[t] + w[t];
+            uint32_t t2 = sig0(a) + maj(a, b, c);
+            h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+        state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    }
+
+    void update(const uint8_t* data, size_t length) {
+        total_bits += static_cast<uint64_t>(length) * 8;
+        size_t offset = 0;
+        if (used > 0) {
+            size_t take = std::min(64 - used, length);
+            std::memcpy(block + used, data, take);
+            used += take;
+            offset = take;
+            if (used == 64) {
+                transform(block);
+                used = 0;
+            }
+        }
+        while (offset + 64 <= length) {
+            transform(data + offset);
+            offset += 64;
+        }
+        if (offset < length) {
+            std::memcpy(block, data + offset, length - offset);
+            used = length - offset;
+        }
+    }
+
+    void final(uint8_t out[32]) {
+        uint64_t bits = total_bits;
+        uint8_t pad[64] = {0x80};
+        size_t pad_len = used < 56 ? 56 - used : 120 - used;
+        update(pad, pad_len);
+        uint8_t length_bytes[8];
+        for (int i = 0; i < 8; ++i) {
+            length_bytes[i] = static_cast<uint8_t>((bits >> (56 - i * 8)) & 0xFF);
+        }
+        update(length_bytes, 8);
+        for (int i = 0; i < 8; ++i) {
+            out[i * 4]     = static_cast<uint8_t>((state[i] >> 24) & 0xFF);
+            out[i * 4 + 1] = static_cast<uint8_t>((state[i] >> 16) & 0xFF);
+            out[i * 4 + 2] = static_cast<uint8_t>((state[i] >> 8) & 0xFF);
+            out[i * 4 + 3] = static_cast<uint8_t>(state[i] & 0xFF);
+        }
+    }
+};
+
+const std::array<int, 256>& base64_decode_table() {
+    static const std::array<int, 256> table = []() {
+        std::array<int, 256> t;
+        t.fill(-1);
+        for (int i = 0; i < 64; ++i) t[static_cast<uint8_t>(kBase64Chars[i])] = i;
+        return t;
+    }();
+    return table;
+}
+
 } // namespace
 
-std::vector<uint8_t> sha256_bytes(const std::string& input) {
-    uint32_t H[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
-    std::vector<uint8_t> msg(input.begin(), input.end());
-    uint64_t bit_len = static_cast<uint64_t>(msg.size()) * 8;
-    msg.push_back(0x80);
-    while ((msg.size() % 64) != 56) msg.push_back(0x00);
-    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFF));
+namespace detail {
 
-    for (size_t chunk = 0; chunk < msg.size(); chunk += 64) {
-        uint32_t W[64];
-        for (int t = 0; t < 16; ++t) {
-            W[t] = (static_cast<uint32_t>(msg[chunk + t * 4]) << 24) |
-                   (static_cast<uint32_t>(msg[chunk + t * 4 + 1]) << 16) |
-                   (static_cast<uint32_t>(msg[chunk + t * 4 + 2]) << 8) |
-                   static_cast<uint32_t>(msg[chunk + t * 4 + 3]);
-        }
-        for (int t = 16; t < 64; ++t) W[t] = theta1(W[t - 2]) + W[t - 7] + theta0(W[t - 15]) + W[t - 16];
-        uint32_t a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
-        for (int t = 0; t < 64; ++t) {
-            uint32_t T1 = h + sig1(e) + ch(e, f, g) + K[t] + W[t];
-            uint32_t T2 = sig0(a) + maj(a, b, c);
-            h = g; g = f; f = e; e = d + T1; d = c; c = b; b = a; a = T1 + T2;
-        }
-        H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+void sha256_raw(const uint8_t* data, size_t length, uint8_t out[32]) {
+    Sha256State st;
+    st.init();
+    st.update(data, length);
+    st.final(out);
+}
+
+void hmac_sha256_raw(const uint8_t* key, size_t key_length,
+                     const uint8_t* data, size_t data_length, uint8_t out[32]) {
+    uint8_t k[64] = {0};
+    if (key_length > 64) {
+        sha256_raw(key, key_length, k);
+    } else if (key_length > 0) {
+        std::memcpy(k, key, key_length);
     }
+
+    uint8_t inner_pad[64];
+    uint8_t outer_pad[64];
+    for (size_t i = 0; i < 64; ++i) {
+        inner_pad[i] = static_cast<uint8_t>(k[i] ^ 0x36);
+        outer_pad[i] = static_cast<uint8_t>(k[i] ^ 0x5c);
+    }
+
+    uint8_t inner_hash[32];
+    Sha256State st;
+    st.init();
+    st.update(inner_pad, sizeof(inner_pad));
+    st.update(data, data_length);
+    st.final(inner_hash);
+
+    st.init();
+    st.update(outer_pad, sizeof(outer_pad));
+    st.update(inner_hash, sizeof(inner_hash));
+    st.final(out);
+}
+
+} // namespace detail
+
+std::vector<uint8_t> sha256_bytes(const std::string& input) {
     std::vector<uint8_t> out(32);
-    for (int i = 0; i < 8; ++i) {
-        out[i * 4]     = static_cast<uint8_t>((H[i] >> 24) & 0xFF);
-        out[i * 4 + 1] = static_cast<uint8_t>((H[i] >> 16) & 0xFF);
-        out[i * 4 + 2] = static_cast<uint8_t>((H[i] >> 8) & 0xFF);
-        out[i * 4 + 3] = static_cast<uint8_t>(H[i] & 0xFF);
-    }
+    detail::sha256_raw(reinterpret_cast<const uint8_t*>(input.data()), input.size(), out.data());
     return out;
 }
 
 std::vector<uint8_t> hmac_sha256(const std::vector<uint8_t>& key, const std::vector<uint8_t>& data) {
-    std::vector<uint8_t> k(64, 0);
-    if (key.size() > 64) {
-        auto hashed = sha256_bytes(std::string(key.begin(), key.end()));
-        std::copy(hashed.begin(), hashed.end(), k.begin());
-    } else {
-        std::copy(key.begin(), key.end(), k.begin());
-    }
-
-    std::vector<uint8_t> inner(64), outer(64);
-    for (size_t i = 0; i < 64; ++i) {
-        inner[i] = k[i] ^ 0x36;
-        outer[i] = k[i] ^ 0x5c;
-    }
-
-    std::vector<uint8_t> inner_msg = inner;
-    inner_msg.insert(inner_msg.end(), data.begin(), data.end());
-    auto inner_hash = sha256_bytes(std::string(inner_msg.begin(), inner_msg.end()));
-
-    std::vector<uint8_t> outer_msg = outer;
-    outer_msg.insert(outer_msg.end(), inner_hash.begin(), inner_hash.end());
-    return sha256_bytes(std::string(outer_msg.begin(), outer_msg.end()));
+    std::vector<uint8_t> out(32);
+    detail::hmac_sha256_raw(key.data(), key.size(), data.data(), data.size(), out.data());
+    return out;
 }
 
 bool constant_time_equal(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
@@ -100,7 +178,8 @@ bool constant_time_equal(const std::vector<uint8_t>& a, const std::vector<uint8_
 
 std::string base64_encode(const std::vector<uint8_t>& data) {
     std::string ret;
-    int val = 0, valb = -6;
+    uint32_t val = 0;
+    int valb = -6;
     for (uint8_t c : data) {
         val = (val << 8) + c; valb += 8;
         while (valb >= 0) { ret.push_back(kBase64Chars[(val >> valb) & 0x3F]); valb -= 6; }
@@ -114,19 +193,19 @@ std::vector<uint8_t> base64_decode(const std::string& encoded) {
     std::vector<uint8_t> out;
     if (encoded.empty() || (encoded.size() % 4) != 0) return out;
 
-    std::vector<int> T(256, -1);
-    for (int i = 0; i < 64; ++i) T[static_cast<uint8_t>(kBase64Chars[i])] = i;
+    const std::array<int, 256>& table = base64_decode_table();
 
     size_t padding = 0;
     while (padding < encoded.size() && encoded[encoded.size() - 1 - padding] == '=') ++padding;
     if (padding > 2) return {};
 
-    int val = 0, valb = -8;
+    int valb = -8;
+    uint32_t val = 0;
     size_t data_end = encoded.size() - padding;
     for (size_t i = 0; i < data_end; ++i) {
         uint8_t c = static_cast<uint8_t>(encoded[i]);
-        if (T[c] == -1) return {};
-        val = (val << 6) + T[c]; valb += 6;
+        if (table[c] == -1) return {};
+        val = (val << 6) + table[c]; valb += 6;
         if (valb >= 0) { out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF)); valb -= 8; }
     }
     if (out.size() % 3 != (3 - padding) % 3) return {};

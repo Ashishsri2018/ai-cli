@@ -19,7 +19,7 @@ bool is_known_flag(const std::string& arg) {
     static const std::vector<std::string> flags = {
         "-h", "--help", "-v", "--version", "-l", "--list", "-p", "--provider",
         "-m", "--model", "--models", "--list-models", "-s", "--system", "-t",
-        "--temperature", "-q", "--quota", "--balance", "-u", "--usage", "-c",
+        "--temperature", "--ua", "--user-agent", "-q", "--quota", "--balance", "-u", "--usage", "-c",
         "--chat", "--no-stream", "--raw", "--no-color", "--set", "--del",
         "--file", "--image", "--out", "--session", "--timeout", "--max-tokens",
         "--json", "--dry-run", "--doctor", "--concise", "--completion", "--"
@@ -120,6 +120,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
     bool list_models = false;
     bool show_system = false;
     bool show_temperature = false;
+    bool show_user_agent = false;
     bool end_of_options = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -169,6 +170,13 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
                 }
                 args.has_temperature = true;
             } else show_temperature = true;
+            continue;
+        }
+        if (arg == "--ua" || arg == "--user-agent") {
+            if (has_value(argc, argv, i)) {
+                args.user_agent = argv[++i];
+                args.has_user_agent = true;
+            } else show_user_agent = true;
             continue;
         }
         if (arg == "-q" || arg == "--quota" || arg == "--balance") {
@@ -283,6 +291,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
     if (list_models) { args.mode = CliMode::ListModels; return args; }
     if (show_system) { args.mode = CliMode::ShowSystemPrompt; return args; }
     if (show_temperature) { args.mode = CliMode::ShowTemperature; return args; }
+    if (show_user_agent) { args.mode = CliMode::ShowUserAgent; return args; }
     if (args.mode == CliMode::CheckQuota || args.mode == CliMode::Doctor) return args;
 
     if (!force_chat && args.session_name.empty()) read_stdin_if_piped(args);
@@ -290,6 +299,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
     if (args.query.empty() && args.stdin_content.empty() && args.file_path.empty()) {
         if (args.has_system_prompt) args.mode = CliMode::SetSystemPrompt;
         else if (args.has_temperature) args.mode = CliMode::SetTemperature;
+        else if (args.has_user_agent) args.mode = CliMode::SetUserAgent;
         else args.mode = CliMode::Chat;
     } else {
         args.mode = CliMode::Query;

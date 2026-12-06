@@ -1,5 +1,6 @@
 #include "ai/crypto.hpp"
 #include "ai/utils.hpp"
+#include "crypto_detail.hpp"
 #include <sstream>
 #include <iomanip>
 #include <random>
@@ -20,6 +21,9 @@ constexpr size_t kNonceSize = 12;
 constexpr size_t kTagSize = 32;
 constexpr size_t kDerivedSize = 64;
 
+// Device-bound obfuscation, not protection against a local attacker: the machine
+// key derives from /etc/machine-id, which anything on the same machine can read.
+// An OS keyring (libsecret/Keychain/DPAPI) is the real fix.
 std::string get_host_id() {
     std::string id;
     if (utils::read_file("/etc/machine-id", id) && !utils::trim(id).empty()) return utils::trim(id);
@@ -117,16 +121,21 @@ std::vector<uint8_t> pbkdf2_sha256(const std::vector<uint8_t>& password,
     std::vector<uint8_t> out;
     if (iterations <= 0 || length == 0) return out;
     uint32_t blocks = static_cast<uint32_t>((length + 31) / 32);
+    out.reserve(static_cast<size_t>(blocks) * 32);
     for (uint32_t block = 1; block <= blocks; ++block) {
         std::vector<uint8_t> input = salt;
         append_be32(input, block);
-        auto u = hmac_sha256(password, input);
-        auto t = u;
+        uint8_t u[32];
+        uint8_t t[32];
+        detail::hmac_sha256_raw(password.data(), password.size(), input.data(), input.size(), u);
+        std::memcpy(t, u, sizeof(t));
         for (int i = 1; i < iterations; ++i) {
-            u = hmac_sha256(password, u);
-            for (size_t j = 0; j < t.size(); ++j) t[j] ^= u[j];
+            uint8_t next[32];
+            detail::hmac_sha256_raw(password.data(), password.size(), u, sizeof(u), next);
+            std::memcpy(u, next, sizeof(u));
+            for (size_t j = 0; j < sizeof(t); ++j) t[j] = static_cast<uint8_t>(t[j] ^ u[j]);
         }
-        out.insert(out.end(), t.begin(), t.end());
+        out.insert(out.end(), t, t + sizeof(t));
     }
     out.resize(length);
     return out;

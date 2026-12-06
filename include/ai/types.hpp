@@ -5,6 +5,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <cassert>
+#include <ostream>
 
 namespace ai {
 
@@ -31,6 +33,8 @@ inline std::ostream& operator<<(std::ostream& os, const Role& role) {
 inline Role string_to_role(const std::string& str) {
     if (str == "system") return Role::System;
     if (str == "assistant" || str == "model") return Role::Assistant;
+    if (str == "user") return Role::User;
+    assert(false && "unknown role string");
     return Role::User;
 }
 
