@@ -11,7 +11,7 @@ class QueryRunner {
 public:
     static bool run_single_query(ConfigManager& cm, IHttpClient& http_client, const CliArgs& args);
     static bool doctor(const ConfigManager& cm);
-    static void handle_config_command(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client);
+    static bool handle_config_command(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client);
     static bool ensure_working_key(ConfigManager& cm, IHttpClient& http_client,
                                    const std::string& provider_arg, std::istream& in = std::cin);
     static void list_provider_models(ConfigManager& cm, IHttpClient& http_client, const std::string& provider_arg);

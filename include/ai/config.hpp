@@ -2,6 +2,7 @@
 
 #include <string>
 #include <map>
+#include <set>
 #include <optional>
 #include <vector>
 #include "ai/json.hpp"
@@ -33,6 +34,7 @@ public:
     void set_api_key(const std::string& provider, const std::string& key);
     bool delete_api_key(const std::string& provider);
     std::optional<std::string> get_api_key(const std::string& provider) const;
+    bool had_decrypt_failure(const std::string& provider) const;
 
     void set_default_provider(const std::string& provider);
     std::string get_default_provider() const;
@@ -78,6 +80,7 @@ private:
     bool load_ok_{true};
     std::string load_error_;
     mutable std::map<std::string, std::string> decrypted_keys_;
+    mutable std::set<std::string> decrypt_failures_;
     void init_defaults();
 };
 

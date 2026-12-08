@@ -26,6 +26,7 @@ bool is_stdout_tty();
 bool is_stdin_tty();
 int terminal_width();
 bool read_line(const std::string& prompt, std::string& out, bool* block_open = nullptr);
+bool read_secret_line(const std::string& prompt, std::string& out);
 
 std::string colorize(const std::string& text, Color color);
 void print_horizontal_border();

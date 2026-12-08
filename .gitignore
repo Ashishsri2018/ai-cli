@@ -14,3 +14,13 @@ tests/*.o
 
 # Personal notes
 improvements.md
+
+# Review notes
+optimization-review.md
+
+# Build state
+.build_flags
+
+# Local tool state
+.perch/
+.ccode/

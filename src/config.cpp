@@ -139,6 +139,7 @@ bool ConfigManager::load() {
         if (value > 0) config_.max_history = value;
     }
     decrypted_keys_.clear();
+    decrypt_failures_.clear();
     return true;
 }
 
@@ -169,12 +170,14 @@ void ConfigManager::set_api_key(const std::string& provider, const std::string& 
     auto norm = normalize_provider(provider);
     config_.api_keys[norm] = crypto::encrypt_key(utils::trim(key));
     decrypted_keys_[norm] = utils::trim(key);
+    decrypt_failures_.erase(norm);
 }
 
 bool ConfigManager::delete_api_key(const std::string& provider) {
     auto norm = normalize_provider(provider);
     auto it = config_.api_keys.find(norm);
     decrypted_keys_.erase(norm);
+    decrypt_failures_.erase(norm);
     if (it != config_.api_keys.end()) { config_.api_keys.erase(it); return true; }
     return false;
 }
@@ -191,6 +194,7 @@ std::optional<std::string> ConfigManager::get_api_key(const std::string& provide
             decrypted_keys_[norm] = decrypted;
             return decrypted;
         }
+        decrypt_failures_.insert(norm);
     }
     std::optional<std::string> env;
     if (norm == "google") {
@@ -211,6 +215,10 @@ std::optional<std::string> ConfigManager::get_api_key(const std::string& provide
     }
     if (env) decrypted_keys_[norm] = *env;
     return env;
+}
+
+bool ConfigManager::had_decrypt_failure(const std::string& provider) const {
+    return decrypt_failures_.count(normalize_provider(provider)) != 0;
 }
 
 void ConfigManager::set_default_provider(const std::string& p) { config_.default_provider = normalize_provider(p); }

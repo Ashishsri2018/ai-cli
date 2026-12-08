@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstring>
 #include <cctype>
+#include <cmath>
 
 namespace fs = std::filesystem;
 
@@ -152,13 +153,32 @@ void redact_json_pairs(std::string& text) {
 
 } // namespace
 
+namespace {
+
+bool at_parameter_boundary(const std::string& text, size_t pos) {
+    if (pos == 0) return true;
+    switch (text[pos - 1]) {
+        case '&': case '?': case ';': case '/': case ' ': case '\t':
+        case '\r': case '\n': case ',': case '{': case '"': case '\'':
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
 std::string redact_secrets(const std::string& text) {
-    static const char* markers[] = {"key=", "api_key=", "apikey=", "token=", "access_token="};
+    static const char* markers[] = {"api_key=", "apikey=", "access_token=", "token=", "key="};
     std::string result = text;
     redact_json_pairs(result);
     for (const char* marker : markers) {
         size_t pos = 0;
         while ((pos = result.find(marker, pos)) != std::string::npos) {
+            if (!at_parameter_boundary(result, pos)) {
+                pos += std::strlen(marker);
+                continue;
+            }
             size_t start = pos + std::strlen(marker);
             size_t end = result.find_first_of("&\"' \t\r\n", start);
             if (end == std::string::npos) end = result.size();
@@ -166,28 +186,21 @@ std::string redact_secrets(const std::string& text) {
             pos = start + 3;
         }
     }
-    for (const char* prefix : {"Bearer ", "x-api-key: ", "x-goog-api-key: ", "api-key: ", "authorization: "}) {
+    std::string lower = to_lower(result);
+    for (const char* prefix : {"bearer ", "x-api-key: ", "x-goog-api-key: ", "api-key: ", "authorization: "}) {
         size_t pos = 0;
-        while ((pos = result.find(prefix, pos)) != std::string::npos) {
+        while ((pos = lower.find(prefix, pos)) != std::string::npos) {
             size_t start = pos + std::strlen(prefix);
             size_t end = result.find_first_of("\r\n", start);
             if (end == std::string::npos) end = result.size();
-            if (end > start) result.replace(start, end - start, "***");
+            if (end > start) {
+                result.replace(start, end - start, "***");
+                lower.replace(start, end - start, "***");
+            }
             pos = start + 3;
         }
     }
     return result;
-}
-
-bool next_sse_line(std::string& buffer, std::string& line) {
-    size_t pos = 0;
-    while (pos < buffer.size() && buffer[pos] != '\n' && buffer[pos] != '\r') ++pos;
-    if (pos == buffer.size()) return false;
-    line.assign(buffer.data(), pos);
-    size_t end = pos + 1;
-    if (buffer[pos] == '\r' && end < buffer.size() && buffer[end] == '\n') ++end;
-    buffer.erase(0, end);
-    return true;
 }
 
 void consume_sse_lines(std::string& buffer, const std::function<void(const std::string&)>& on_line) {
@@ -220,6 +233,43 @@ std::string http_error_hint(long status_code) {
     }
 }
 
+std::string http_failure_message(const HttpResponse& response) {
+    std::string reason = !response.error.empty()
+                             ? response.error
+                             : ("HTTP " + std::to_string(response.status_code) + " - " + response.body);
+    return redact_secrets(reason) + http_error_hint(response.status_code);
+}
+
+std::string join_url(const std::string& base, const std::string& path) {
+    return (ends_with(base, "/") ? base.substr(0, base.size() - 1) : base) + path;
+}
+
+bool parse_double(const std::string& text, double& out, double min_value, double max_value) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    double value = std::strtod(text.c_str(), &end);
+    if (end != text.c_str() + text.size() || errno == ERANGE ||
+        !std::isfinite(value) || value < min_value || value > max_value) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+bool parse_int(const std::string& text, int& out, int min_value, int max_value) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long value = std::strtol(text.c_str(), &end, 10);
+    if (end != text.c_str() + text.size() || errno == ERANGE ||
+        value < min_value || value > max_value) {
+        return false;
+    }
+    out = static_cast<int>(value);
+    return true;
+}
+
 bool load_image_attachment(const std::string& path, Attachment& out, std::string& error) {
     std::string lower = to_lower(path);
     std::string mime;
@@ -233,7 +283,16 @@ bool load_image_attachment(const std::string& path, Attachment& out, std::string
     }
 
     std::string raw;
-    if (!read_file(path, raw, 8 * 1024 * 1024) || raw.empty()) {
+    bool truncated = false;
+    if (!read_file(path, raw, 8 * 1024 * 1024, &truncated)) {
+        error = "Cannot read image: " + path;
+        return false;
+    }
+    if (truncated) {
+        error = "Image too large (limit 8 MiB): " + path;
+        return false;
+    }
+    if (raw.empty()) {
         error = "Cannot read image: " + path;
         return false;
     }
@@ -242,16 +301,21 @@ bool load_image_attachment(const std::string& path, Attachment& out, std::string
     return true;
 }
 
-bool read_file(const std::string& path, std::string& out_content, size_t max_bytes) {
+bool read_file(const std::string& path, std::string& out_content, size_t max_bytes, bool* truncated) {
+    if (truncated) *truncated = false;
     std::ifstream file(path, std::ios::in | std::ios::binary);
     if (!file.is_open()) return false;
     out_content.clear();
     char buffer[8192];
-    while (file) {
-        file.read(buffer, std::min<size_t>(sizeof(buffer), max_bytes - out_content.size()));
+    while (out_content.size() < max_bytes) {
+        size_t want = std::min(sizeof(buffer), max_bytes - out_content.size());
+        file.read(buffer, static_cast<std::streamsize>(want));
         std::streamsize got = file.gcount();
         if (got > 0) out_content.append(buffer, static_cast<size_t>(got));
-        if (out_content.size() >= max_bytes || file.eof()) break;
+        if (static_cast<size_t>(got) < want) break;
+    }
+    if (out_content.size() >= max_bytes && file.peek() != std::char_traits<char>::eof()) {
+        if (truncated) *truncated = true;
     }
     return !file.bad();
 }
@@ -280,13 +344,9 @@ bool write_file(const std::string& path, const std::string& content, bool secure
         }
         offset += static_cast<size_t>(written);
     }
-    if (::fsync(fd) != 0 || ::close(fd) != 0) return false;
-    return true;
-}
-
-bool create_directories(const std::string& path) {
-    std::error_code ec;
-    return fs::create_directories(path, ec);
+    int sync_result = ::fsync(fd);
+    int close_result = ::close(fd);
+    return sync_result == 0 && close_result == 0;
 }
 
 std::optional<std::string> get_env(const std::string& var_name) {

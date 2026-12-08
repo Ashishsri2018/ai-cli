@@ -15,7 +15,10 @@ namespace ai {
 namespace {
 
 volatile std::sig_atomic_t g_interrupted = 0;
-void on_sigint(int) { g_interrupted = 1; }
+void on_sigint(int) {
+    g_interrupted = 1;
+    request_stream_cancel();
+}
 
 bool parse_limit(const std::string& text, int& out) {
     if (text.empty()) return false;
@@ -39,9 +42,13 @@ std::string command_arg(const std::string& cmd) {
 
 bool attach_file(const std::string& path, std::string& out) {
     std::string content;
-    if (!utils::read_file(path, content, 256 * 1024)) {
+    bool truncated = false;
+    if (!utils::read_file(path, content, 256 * 1024, &truncated)) {
         term::print_error("Cannot read file: " + path);
         return false;
+    }
+    if (truncated) {
+        std::cerr << "Warning: attached first 256 KiB of " << path << "\n";
     }
     if (utils::looks_binary(content)) {
         term::print_error("File appears to be binary: " + path);
@@ -49,20 +56,6 @@ bool attach_file(const std::string& path, std::string& out) {
     }
     out = "\n\nFile: " + path + "\n```\n" + content + "\n```";
     return true;
-}
-
-int resolve_output_tokens(int requested, bool explicit_limit, const ModelLimits& limits) {
-    if (limits.output <= 0) return requested;
-    bool explicit_value = explicit_limit || (requested > 0 && requested != 4096);
-    if (!explicit_value || requested <= 0) return limits.output;
-    return std::min(requested, limits.output);
-}
-
-size_t prompt_token_budget(const ModelLimits& limits, int output_tokens) {
-    int budget = limits.context;
-    if (budget > 0 && output_tokens > 0 && output_tokens < budget) budget -= output_tokens;
-    if (limits.input > 0 && (budget <= 0 || limits.input < budget)) budget = limits.input;
-    return budget > 0 ? static_cast<size_t>(budget) : 0;
 }
 
 std::string preview_line(const std::string& text, size_t max_width = 96) {
@@ -106,8 +99,13 @@ bool ReplSession::save_session(const std::string& name) const {
 
 bool ReplSession::load_session(const std::string& name) {
     std::string content;
-    if (!utils::read_file(utils::get_session_path(name), content)) {
+    bool truncated = false;
+    if (!utils::read_file(utils::get_session_path(name), content, kMaxSessionFileBytes, &truncated)) {
         term::print_error("No saved session named '" + name + "'.");
+        return false;
+    }
+    if (truncated) {
+        term::print_error("Session '" + name + "' is too large to load (limit 64 MiB).");
         return false;
     }
     std::string error;
@@ -383,10 +381,17 @@ bool ReplSession::handle_command(const std::string& input) {
 }
 
 void ReplSession::send_turn(const std::string& user_input) {
+    clear_stream_cancel();
     auto api_key_opt = config_mgr_.get_api_key(current_provider_name_);
     std::string api_key = api_key_opt.value_or("");
     if (api_key.empty() && current_provider_name_ != "ollama" && !config_mgr_.is_custom_provider(current_provider_name_)) {
-        term::print_error("No API key configured for provider '" + current_provider_name_ + "'. Set via: ai --set api <key> " + current_provider_name_);
+        if (config_mgr_.had_decrypt_failure(current_provider_name_)) {
+            term::print_error("Stored API key for provider '" + current_provider_name_ +
+                              "' could not be decrypted (machine identity changed?). Set it again via: ai --set api <key> " +
+                              current_provider_name_);
+        } else {
+            term::print_error("No API key configured for provider '" + current_provider_name_ + "'. Set via: ai --set api <key> " + current_provider_name_);
+        }
         return;
     }
     if (!provider_) {
@@ -399,20 +404,30 @@ void ReplSession::send_turn(const std::string& user_input) {
     std::vector<Attachment> images = std::move(pending_images_);
     pending_images_.clear();
 
-    ChatSession working = session_;
-    working.add_user_message(message, images);
+    session_.add_user_message(message, images);
 
+    ChatSession trimmed;
+    const ChatSession* request_session = &session_;
+    bool using_trimmed = false;
     ModelLimits limits = config_mgr_.get_custom_provider_model_limits(current_provider_name_, options_.model);
-    size_t budget = prompt_token_budget(limits, options_.max_tokens);
-    if (budget > 0 && !working.trim_to_token_budget(budget)) {
-        term::print_error("Message is approximately " + std::to_string(working.estimated_tokens()) +
-                          " tokens, exceeding the model input limit of " + std::to_string(budget) + " tokens.");
-        return;
+    size_t budget = resolve_prompt_budget(limits, options_.max_tokens);
+    if (budget > 0) {
+        if (session_.estimated_tokens() > budget) {
+            trimmed = session_;
+            if (!trimmed.trim_to_token_budget(budget)) {
+                term::print_error("Message is approximately " + std::to_string(trimmed.estimated_tokens()) +
+                                  " tokens, exceeding the model input limit of " + std::to_string(budget) + " tokens.");
+                session_.pop_back();
+                return;
+            }
+            request_session = &trimmed;
+            using_trimmed = true;
+        }
     }
 
     std::string url = provider_->get_endpoint(options_.model, api_key, options_.stream);
     auto headers = provider_->get_headers(api_key);
-    std::string body = provider_->build_request_body(working, options_);
+    std::string body = provider_->build_request_body(*request_session, options_);
 
     std::string assistant_reply;
     std::string sse_buffer;
@@ -442,11 +457,16 @@ void ReplSession::send_turn(const std::string& user_input) {
                                              : http_client_.post_stream(url, headers, body, on_chunk);
         if (resp.success) on_chunk("\n");
         if (!resp.success) {
-            if (render_markdown) display.finish();
-            std::string reason = !resp.error.empty() ? resp.error
-                                                     : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
-            term::print_error("Request failed: " + utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code));
-            return;
+            if (g_interrupted) {
+                g_interrupted = 0;
+                clear_stream_cancel();
+                std::cout << "\n";
+            } else {
+                if (render_markdown) display.finish();
+                session_.pop_back();
+                term::print_error("Request failed: " + utils::http_failure_message(resp));
+                return;
+            }
         }
         if (options_.json_output) {
             Json result = Json::object();
@@ -470,13 +490,19 @@ void ReplSession::send_turn(const std::string& user_input) {
         HttpResponse resp = timeout_sec_ > 0 ? http_client_.post(url, headers, body, timeout_sec_)
                                              : http_client_.post(url, headers, body);
         if (!resp.success) {
-            std::string reason = !resp.error.empty() ? resp.error
-                                                     : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
-            term::print_error("Request failed: " + utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code));
+            session_.pop_back();
+            if (g_interrupted) {
+                g_interrupted = 0;
+                clear_stream_cancel();
+                term::print_info("Request cancelled.");
+            } else {
+                term::print_error("Request failed: " + utils::http_failure_message(resp));
+            }
             return;
         }
-        assistant_reply = provider_->extract_response_text(resp.body);
-        turn_usage = provider_->extract_usage(resp.body);
+        ParsedResponse parsed = provider_->parse_response(resp.body);
+        assistant_reply = parsed.text;
+        turn_usage = parsed.usage;
         if (options_.json_output) {
             std::cout << resp.body << "\n\n";
         } else if (options_.markdown && term::is_stdout_tty()) {
@@ -491,7 +517,7 @@ void ReplSession::send_turn(const std::string& user_input) {
         }
     }
 
-    session_ = std::move(working);
+    if (using_trimmed) session_ = std::move(trimmed);
     if (!assistant_reply.empty()) session_.add_assistant_message(assistant_reply);
     session_.trim(static_cast<size_t>(config_mgr_.get_max_history()));
 
@@ -502,7 +528,7 @@ void ReplSession::send_turn(const std::string& user_input) {
         session_total_usage_.total_tokens += turn_usage.total_tokens;
         session_total_usage_.cached_tokens += turn_usage.cached_tokens;
         session_total_usage_.has_usage = true;
-        if (options_.show_usage) {
+        if (options_.show_usage && !options_.json_output) {
             term::print_usage(turn_usage);
             std::cout << "\n";
         }
@@ -516,14 +542,19 @@ void ReplSession::run() {
     term::print_banner(current_provider_name_, options_.model);
     if (!session_name_.empty()) {
         std::string existing;
-        if (utils::read_file(session_path(), existing)) {
-            std::string error;
-            ChatSession loaded = ChatSession::from_json(existing, error);
-            if (error.empty()) {
-                session_ = std::move(loaded);
-                options_.system_prompt = session_.get_system_prompt();
-                term::print_success("Resumed session '" + session_name_ + "'.");
-                print_session_preview(session_name_);
+        bool truncated = false;
+        if (utils::read_file(session_path(), existing, kMaxSessionFileBytes, &truncated)) {
+            if (truncated) {
+                term::print_error("Session '" + session_name_ + "' is too large to load (limit 64 MiB).");
+            } else {
+                std::string error;
+                ChatSession loaded = ChatSession::from_json(existing, error);
+                if (error.empty()) {
+                    session_ = std::move(loaded);
+                    options_.system_prompt = session_.get_system_prompt();
+                    term::print_success("Resumed session '" + session_name_ + "'.");
+                    print_session_preview(session_name_);
+                }
             }
         }
     }

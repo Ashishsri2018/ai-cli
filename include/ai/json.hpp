@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <stdexcept>
 #include <cctype>
+#include <utility>
 
 namespace ai {
 
@@ -54,6 +55,7 @@ public:
     std::string as_string(const std::string& def) const { return is_string() ? str_val_ : def; }
 
     void push_back(const Json& v) { if (type_ == JsonType::Array) arr_val_.push_back(v); }
+    void push_back(Json&& v) { if (type_ == JsonType::Array) arr_val_.push_back(std::move(v)); }
     size_t size() const { return is_array() ? arr_val_.size() : (is_object() ? obj_val_.size() : 0); }
     bool has(const std::string& key) const { return is_object() && obj_val_.find(key) != obj_val_.end(); }
 

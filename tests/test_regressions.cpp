@@ -92,11 +92,11 @@ AI_TEST(CryptoPbkdf2KnownVector) {
 AI_TEST(CryptoTamperDetection) {
     std::string key = "AIzaSyVerySecretKeyValue123456";
     std::string encrypted = crypto::encrypt_key(key);
-    ASSERT_TRUE(utils::starts_with(encrypted, "enc:v2:"));
+    ASSERT_TRUE(utils::starts_with(encrypted, "enc:v3:"));
     auto raw = crypto::base64_decode(encrypted.substr(7));
     ASSERT_TRUE(raw.size() > 20);
     raw[raw.size() / 2] ^= 0x01;
-    std::string tampered = "enc:v2:" + crypto::base64_encode(raw);
+    std::string tampered = "enc:v3:" + crypto::base64_encode(raw);
     ASSERT_STREQ(crypto::decrypt_key(tampered).c_str(), "");
 }
 
@@ -126,7 +126,7 @@ AI_TEST(CryptoV1BackwardCompatibility) {
     std::string legacy = "enc:v1:" + crypto::base64_encode(payload);
     ASSERT_STREQ(crypto::decrypt_key(legacy).c_str(), plaintext.c_str());
     std::string upgraded = crypto::upgrade_encryption(legacy);
-    ASSERT_TRUE(utils::starts_with(upgraded, "enc:v2:"));
+    ASSERT_TRUE(utils::starts_with(upgraded, "enc:v3:"));
     ASSERT_STREQ(crypto::decrypt_key(upgraded).c_str(), plaintext.c_str());
 }
 
@@ -331,12 +331,12 @@ AI_TEST(RedactionAndSseLineSplitting) {
     ASSERT_TRUE(token_redacted.find("\"ok\": true") != std::string::npos);
 
     std::string buffer = "data: first\r\ndata: second\r\n";
-    std::string line;
-    ASSERT_TRUE(utils::next_sse_line(buffer, line));
-    ASSERT_STREQ(line.c_str(), "data: first");
-    ASSERT_TRUE(utils::next_sse_line(buffer, line));
-    ASSERT_STREQ(line.c_str(), "data: second");
-    ASSERT_FALSE(utils::next_sse_line(buffer, line));
+    std::vector<std::string> lines;
+    utils::consume_sse_lines(buffer, [&](const std::string& line) { lines.push_back(line); });
+    ASSERT_EQ(lines.size(), 2);
+    ASSERT_STREQ(lines[0].c_str(), "data: first");
+    ASSERT_STREQ(lines[1].c_str(), "data: second");
+    ASSERT_TRUE(buffer.empty());
 }
 
 AI_TEST(CliNewFeatureFlags) {
@@ -680,4 +680,196 @@ AI_TEST(CustomModelLimitsAppliedToQuery) {
     Json body = Json::parse(mock.bodies[0], error);
     ASSERT_TRUE(error.empty());
     ASSERT_EQ(body.get("max_tokens").as_int(), 2048);
+}
+
+AI_TEST(ReadFileReportsTruncation) {
+    std::string path = "/tmp/ai_test_truncation.txt";
+    ASSERT_TRUE(utils::write_file(path, std::string(100, 'x')));
+
+    std::string content;
+    bool truncated = false;
+    ASSERT_TRUE(utils::read_file(path, content, 10, &truncated));
+    ASSERT_TRUE(truncated);
+    ASSERT_EQ(content.size(), 10);
+
+    ASSERT_TRUE(utils::read_file(path, content, 100, &truncated));
+    ASSERT_FALSE(truncated);
+    ASSERT_EQ(content.size(), 100);
+    std::remove(path.c_str());
+}
+
+AI_TEST(OversizedImageIsRejected) {
+    std::string path = "/tmp/ai_test_oversized.png";
+    std::string oversized(8 * 1024 * 1024 + 1, 'x');
+    ASSERT_TRUE(utils::write_file(path, oversized));
+
+    Attachment image;
+    std::string error;
+    ASSERT_FALSE(utils::load_image_attachment(path, image, error));
+    ASSERT_TRUE(error.find("too large") != std::string::npos);
+    std::remove(path.c_str());
+}
+
+AI_TEST(RedactionIsCaseInsensitiveAndKeyBoundaryAware) {
+    std::string headers = utils::redact_secrets(
+        "X-Api-Key: SECRET_ONE\nAuthorization: Bearer SECRET_TWO\nx-goog-api-key: SECRET_THREE");
+    ASSERT_TRUE(headers.find("SECRET_ONE") == std::string::npos);
+    ASSERT_TRUE(headers.find("SECRET_TWO") == std::string::npos);
+    ASSERT_TRUE(headers.find("SECRET_THREE") == std::string::npos);
+    ASSERT_TRUE(headers.find("X-Api-Key: ***") != std::string::npos);
+    ASSERT_TRUE(headers.find("Authorization: ***") != std::string::npos);
+
+    std::string sort_key = utils::redact_secrets("https://example.com/?sortkey=visible");
+    ASSERT_TRUE(sort_key.find("sortkey=visible") != std::string::npos);
+    std::string monkey = utils::redact_secrets("https://example.com/?monkey=visible");
+    ASSERT_TRUE(monkey.find("monkey=visible") != std::string::npos);
+    std::string real_key = utils::redact_secrets("https://example.com/?key=hidden");
+    ASSERT_TRUE(real_key.find("key=***") != std::string::npos);
+    ASSERT_TRUE(real_key.find("hidden") == std::string::npos);
+}
+
+AI_TEST(GeminiSendsMaxOutputTokens) {
+    auto p = ProviderFactory::create("google");
+    ChatSession session;
+    session.add_user_message("hi");
+    RequestOptions opt;
+    opt.max_tokens = 1234;
+    opt.max_tokens_explicit = true;
+
+    std::string err;
+    Json body = Json::parse(p->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_EQ(body.get("generationConfig").get("maxOutputTokens").as_int(), 1234);
+}
+
+AI_TEST(AnthropicClampsTemperature) {
+    auto p = ProviderFactory::create("anthropic");
+    ChatSession session;
+    session.add_user_message("hi");
+    RequestOptions opt;
+    opt.temperature = 1.8;
+
+    std::string err;
+    Json body = Json::parse(p->build_request_body(session, opt), err);
+    ASSERT_TRUE(err.empty());
+    ASSERT_NEAR(body.get("temperature").as_number(), 1.0, 1e-9);
+}
+
+AI_TEST(SessionAllowsAttachmentOnlyMessages) {
+    std::string json = R"({"version":1,"system_prompt":"","messages":[
+        {"role":"user","content":"","attachments":[{"mime_type":"image/png","base64_data":"QUJD"}]}
+    ]})";
+    std::string error;
+    ChatSession restored = ChatSession::from_json(json, error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_EQ(restored.size(), 1);
+    ASSERT_EQ(restored.get_messages()[0].attachments.size(), 1);
+
+    std::string empty_error;
+    ChatSession empty = ChatSession::from_json(
+        R"({"messages":[{"role":"user","content":""}]})", empty_error);
+    ASSERT_FALSE(empty_error.empty());
+    ASSERT_TRUE(empty.empty());
+}
+
+AI_TEST(ConfigReportsUndecryptableStoredKey) {
+    std::string path = "/tmp/ai_test_bad_ciphertext.json";
+    std::remove(path.c_str());
+    ASSERT_TRUE(utils::write_file(path, R"({"api_keys":{"openrouter":"enc:v3:AAAA"}})"));
+
+    ConfigManager cm(path);
+    ASSERT_FALSE(cm.get_api_key("openrouter").has_value());
+    ASSERT_TRUE(cm.had_decrypt_failure("openrouter"));
+
+    ASSERT_TRUE(cm.save());
+    std::string saved;
+    ASSERT_TRUE(utils::read_file(path, saved));
+    ASSERT_TRUE(saved.find("enc:v3:AAAA") != std::string::npos);
+
+    ConfigManager reloaded(path);
+    ASSERT_FALSE(reloaded.get_api_key("openrouter").has_value());
+    ASSERT_TRUE(reloaded.had_decrypt_failure("openrouter"));
+    std::remove(path.c_str());
+}
+
+AI_TEST(ConfigCommandFailureReturnsFalse) {
+    std::string path = "/tmp/ai_test_config_cmd_exit.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    RecordingHttpClient mock;
+
+    CliArgs bad;
+    bad.mode = CliMode::SetConfig;
+    bad.config_subcommand = "not-a-real-field";
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::handle_config_command(cm, bad, mock);
+    std::cout.rdbuf(old);
+    ASSERT_FALSE(ok);
+
+    CliArgs list;
+    list.mode = CliMode::ListConfig;
+    old = std::cout.rdbuf(captured.rdbuf());
+    ok = QueryRunner::handle_config_command(cm, list, mock);
+    std::cout.rdbuf(old);
+    ASSERT_TRUE(ok);
+    std::remove(path.c_str());
+}
+
+AI_TEST(SessionNameAppendsInOneShotMode) {
+    term::set_color_enabled(false);
+    std::string path = "/tmp/ai_test_oneshot_session_cfg.json";
+    std::string session_name = "ai_test_oneshot_session";
+    std::remove(path.c_str());
+    std::remove(utils::get_session_path(session_name).c_str());
+
+    ConfigManager cm(path);
+    cm.set_api_key("openai", "sk-one-shot-session-key");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.response.body = R"({"choices":[{"message":{"content":"answer"}}]})";
+
+    CliArgs args;
+    args.provider = "openai";
+    args.query = "first";
+    args.stream = false;
+    args.session_name = session_name;
+
+    std::ostringstream captured;
+    std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
+    bool ok = QueryRunner::run_single_query(cm, mock, args);
+    args.query = "second";
+    bool second_ok = QueryRunner::run_single_query(cm, mock, args);
+    std::cout.rdbuf(old);
+    ASSERT_TRUE(ok);
+    ASSERT_TRUE(second_ok);
+
+    std::string saved;
+    bool truncated = false;
+    ASSERT_TRUE(utils::read_file(utils::get_session_path(session_name), saved,
+                                 kMaxSessionFileBytes, &truncated));
+    ASSERT_FALSE(truncated);
+    std::string error;
+    ChatSession restored = ChatSession::from_json(saved, error);
+    ASSERT_TRUE(error.empty());
+    ASSERT_EQ(restored.size(), 4);
+    ASSERT_STREQ(restored.get_messages()[0].content.c_str(), "first");
+    ASSERT_STREQ(restored.get_messages()[1].content.c_str(), "answer");
+    ASSERT_STREQ(restored.get_messages()[2].content.c_str(), "second");
+    ASSERT_STREQ(restored.get_messages()[3].content.c_str(), "answer");
+
+    std::remove(utils::get_session_path(session_name).c_str());
+    std::remove(path.c_str());
+}
+
+AI_TEST(StreamCancelFlagRoundtrip) {
+    clear_stream_cancel();
+    ASSERT_FALSE(stream_cancel_requested());
+    request_stream_cancel();
+    ASSERT_TRUE(stream_cancel_requested());
+    clear_stream_cancel();
+    ASSERT_FALSE(stream_cancel_requested());
 }

@@ -64,8 +64,7 @@ int main(int argc, char* argv[]) {
             args.mode == CliMode::DelConfig || args.mode == CliMode::ShowSystemPrompt ||
             args.mode == CliMode::SetSystemPrompt || args.mode == CliMode::ShowTemperature ||
             args.mode == CliMode::SetTemperature || args.mode == CliMode::ShowUserAgent) {
-            QueryRunner::handle_config_command(cm, args, http_client);
-            return 0;
+            return QueryRunner::handle_config_command(cm, args, http_client) ? 0 : 1;
         }
 
         if (args.mode == CliMode::ListProviders) {

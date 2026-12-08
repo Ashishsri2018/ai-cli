@@ -8,6 +8,10 @@
 
 namespace ai {
 
+void request_stream_cancel();
+void clear_stream_cancel();
+bool stream_cancel_requested();
+
 using StreamChunkCallback = std::function<void(const std::string& raw_chunk)>;
 
 class IHttpClient {
@@ -26,7 +30,7 @@ public:
                                      const std::vector<std::string>& headers,
                                      const std::string& body,
                                      StreamChunkCallback on_chunk,
-                                     int timeout_sec = 120) = 0;
+                                     int timeout_sec = 0) = 0;
 };
 
 class CurlHttpClient : public IHttpClient {
@@ -49,7 +53,7 @@ public:
                              const std::vector<std::string>& headers,
                              const std::string& body,
                              StreamChunkCallback on_chunk,
-                             int timeout_sec = 120) override;
+                             int timeout_sec = 0) override;
 
 private:
     void* handle_{nullptr};

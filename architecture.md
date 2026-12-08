@@ -18,7 +18,7 @@ QueryRunner               ReplSession (+ ChatSession)        Config commands / M
         ▼                ▼                    ▼                        │
 GoogleGemini       OpenAI-compatible     Anthropic            ConfigManager
 (x-goog-api-key)   (Bearer / custom)     (x-api-key)               │
-        │                │                    │                  crypto (v2 AE-ish)
+        │                │                    │                  crypto (v3 AE-ish)
         └────────────────┼────────────────────┘                        │
                          ▼                                             ▼
                   CurlHttpClient ──► HTTP(S), SSE ──► JSON parse ──► terminal output
@@ -30,7 +30,7 @@ GoogleGemini       OpenAI-compatible     Anthropic            ConfigManager
 | --- | --- |
 | `cli.*` | Strict flag parsing, `--` separator, validation, error messages, mode resolution |
 | `config.*` | `~/.config/ai/config.json`, 0600 writes, key encryption upgrade, env fallbacks, in-process decrypted-key cache, limits (`max_tokens`, `max_history`) |
-| `crypto.*` | SHA-256, HMAC-SHA256, PBKDF2, Base64, `enc:v2` authenticated encryption, v1 compatibility |
+| `crypto.*` | SHA-256, HMAC-SHA256, PBKDF2/HKDF, Base64, `enc:v3` authenticated encryption, v1/v2 compatibility |
 | `json.*` | Strict RFC-8259 parser (surrogates, depth limit, full consumption) and serializer |
 | `utils.*` | Paths, redaction (headers + URL params), single-pass SSE line consumption, image loading/base64, HTTP hints, bounded secure file IO |
 | `http_client.*` | Curl handle reuse, TLS verification, no redirects, low-speed detection, SSE callback |
@@ -44,7 +44,7 @@ GoogleGemini       OpenAI-compatible     Anthropic            ConfigManager
 
 1. API keys are sent in headers (`x-goog-api-key`, `Authorization: Bearer`, `x-api-key`), never in URLs.
 2. Redirects are disabled for all requests; error text is redacted before display.
-3. Stored keys use PBKDF2-HMAC-SHA256 (20k iterations, random 16-byte salt) + HMAC keystream + encrypt-then-MAC tag with constant-time verification. Records are self-contained and replay-safe across machines without the derived key.
+3. Stored keys use HKDF-SHA256 (random 16-byte salt) + HMAC keystream + encrypt-then-MAC tag with constant-time verification. Legacy v2 records still use PBKDF2-HMAC-SHA256 (20k iterations) and are upgraded on save. Records are self-contained and replay-safe across machines without the derived key.
 4. Config and session files are written `0600` via `O_NOFOLLOW` to avoid symlink attacks; stdin/file attachments are size-capped.
 5. JSON and CLI input are strictly validated; unbounded nesting and unknown options are rejected.
 6. `--dry-run` output redacts every supported auth header scheme (`x-goog-api-key`, `x-api-key`, `Authorization: Bearer`, `api_key=`, `token=`), so request inspection cannot leak keys.

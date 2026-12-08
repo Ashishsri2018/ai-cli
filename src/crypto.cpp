@@ -14,6 +14,7 @@ namespace {
 
 const std::string kEncV1Prefix = "enc:v1:";
 const std::string kEncV2Prefix = "enc:v2:";
+const std::string kEncV3Prefix = "enc:v3:";
 const std::string kLegacySalt = "ai_cli_sec_salt_2026";
 constexpr int kIterations = 20000;
 constexpr size_t kSaltSize = 16;
@@ -73,6 +74,29 @@ std::vector<uint8_t> legacy_keystream(const std::vector<uint8_t>& key,
 std::vector<uint8_t> derive_v2_keys(const std::vector<uint8_t>& salt) {
     auto machine_key = get_machine_key();
     return pbkdf2_sha256(machine_key, salt, kIterations, kDerivedSize);
+}
+
+std::vector<uint8_t> hkdf_sha256(const std::vector<uint8_t>& ikm,
+                                 const std::vector<uint8_t>& salt,
+                                 const std::string& info, size_t length) {
+    auto prk = hmac_sha256(ikm, salt);
+    std::vector<uint8_t> okm;
+    std::vector<uint8_t> previous;
+    uint8_t counter = 1;
+    while (okm.size() < length) {
+        std::vector<uint8_t> input = previous;
+        input.insert(input.end(), info.begin(), info.end());
+        input.push_back(counter++);
+        previous = hmac_sha256(prk, input);
+        okm.insert(okm.end(), previous.begin(), previous.end());
+    }
+    okm.resize(length);
+    return okm;
+}
+
+std::vector<uint8_t> derive_v3_keys(const std::vector<uint8_t>& salt) {
+    auto machine_key = get_machine_key();
+    return hkdf_sha256(machine_key, salt, "ai-cli-v3-key", kDerivedSize);
 }
 
 std::vector<uint8_t> v2_keystream(const std::vector<uint8_t>& enc_key,
@@ -146,7 +170,8 @@ std::vector<uint8_t> get_machine_key() {
 }
 
 bool is_encrypted(const std::string& text) {
-    return utils::starts_with(text, kEncV1Prefix) || utils::starts_with(text, kEncV2Prefix);
+    return utils::starts_with(text, kEncV1Prefix) || utils::starts_with(text, kEncV2Prefix) ||
+           utils::starts_with(text, kEncV3Prefix);
 }
 
 bool is_v1_encrypted(const std::string& text) {
@@ -160,7 +185,7 @@ std::string encrypt_key(const std::string& plaintext) {
     random_bytes(salt, kSaltSize);
     random_bytes(nonce, kNonceSize);
 
-    auto keys = derive_v2_keys(salt);
+    auto keys = derive_v3_keys(salt);
     std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
     std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
 
@@ -176,32 +201,46 @@ std::string encrypt_key(const std::string& plaintext) {
     payload.insert(payload.end(), nonce.begin(), nonce.end());
     payload.insert(payload.end(), cipher.begin(), cipher.end());
     payload.insert(payload.end(), tag.begin(), tag.end());
-    return kEncV2Prefix + base64_encode(payload);
+    return kEncV3Prefix + base64_encode(payload);
+}
+
+std::string decrypt_payload(const std::string& ciphertext, const std::string& prefix,
+                            const std::vector<uint8_t>& keys) {
+    auto payload = base64_decode(ciphertext.substr(prefix.size()));
+    if (payload.size() < kSaltSize + kNonceSize + kTagSize) return "";
+
+    std::vector<uint8_t> salt(payload.begin(), payload.begin() + kSaltSize);
+    std::vector<uint8_t> nonce(payload.begin() + kSaltSize, payload.begin() + kSaltSize + kNonceSize);
+    std::vector<uint8_t> cipher(payload.begin() + kSaltSize + kNonceSize, payload.end() - kTagSize);
+    std::vector<uint8_t> tag(payload.end() - kTagSize, payload.end());
+
+    std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
+    std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
+
+    std::vector<uint8_t> mac_input = salt;
+    mac_input.insert(mac_input.end(), nonce.begin(), nonce.end());
+    mac_input.insert(mac_input.end(), cipher.begin(), cipher.end());
+    if (!constant_time_equal(tag, hmac_sha256(mac_key, mac_input))) return "";
+
+    return to_string(xor_bytes(cipher, v2_keystream(enc_key, nonce, cipher.size())));
 }
 
 std::string decrypt_key(const std::string& ciphertext) {
     if (ciphertext.empty()) return "";
     if (!is_encrypted(ciphertext)) return ciphertext;
 
+    if (utils::starts_with(ciphertext, kEncV3Prefix)) {
+        auto payload = base64_decode(ciphertext.substr(kEncV3Prefix.size()));
+        if (payload.size() < kSaltSize) return "";
+        std::vector<uint8_t> salt(payload.begin(), payload.begin() + kSaltSize);
+        return decrypt_payload(ciphertext, kEncV3Prefix, derive_v3_keys(salt));
+    }
+
     if (utils::starts_with(ciphertext, kEncV2Prefix)) {
         auto payload = base64_decode(ciphertext.substr(kEncV2Prefix.size()));
-        if (payload.size() < kSaltSize + kNonceSize + kTagSize) return "";
-
+        if (payload.size() < kSaltSize) return "";
         std::vector<uint8_t> salt(payload.begin(), payload.begin() + kSaltSize);
-        std::vector<uint8_t> nonce(payload.begin() + kSaltSize, payload.begin() + kSaltSize + kNonceSize);
-        std::vector<uint8_t> cipher(payload.begin() + kSaltSize + kNonceSize, payload.end() - kTagSize);
-        std::vector<uint8_t> tag(payload.end() - kTagSize, payload.end());
-
-        auto keys = derive_v2_keys(salt);
-        std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
-        std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
-
-        std::vector<uint8_t> mac_input = salt;
-        mac_input.insert(mac_input.end(), nonce.begin(), nonce.end());
-        mac_input.insert(mac_input.end(), cipher.begin(), cipher.end());
-        if (!constant_time_equal(tag, hmac_sha256(mac_key, mac_input))) return "";
-
-        return to_string(xor_bytes(cipher, v2_keystream(enc_key, nonce, cipher.size())));
+        return decrypt_payload(ciphertext, kEncV2Prefix, derive_v2_keys(salt));
     }
 
     auto payload = base64_decode(ciphertext.substr(kEncV1Prefix.size()));
@@ -212,8 +251,10 @@ std::string decrypt_key(const std::string& ciphertext) {
 }
 
 std::string upgrade_encryption(const std::string& text) {
-    if (!is_v1_encrypted(text)) return text;
-    return encrypt_key(decrypt_key(text));
+    if (!is_encrypted(text) || utils::starts_with(text, kEncV3Prefix)) return text;
+    std::string plaintext = decrypt_key(text);
+    if (plaintext.empty()) return text;
+    return encrypt_key(plaintext);
 }
 
 } // namespace ai::crypto

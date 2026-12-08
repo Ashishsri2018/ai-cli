@@ -57,6 +57,10 @@ void ChatSession::trim(size_t max_messages) {
     }
 }
 
+void ChatSession::pop_back() {
+    if (!messages_.empty()) messages_.pop_back();
+}
+
 size_t ChatSession::estimated_tokens() const {
     size_t total = text_tokens(system_prompt_);
     for (const auto& msg : messages_) {
@@ -115,10 +119,6 @@ ChatSession ChatSession::from_json(const std::string& json, std::string& error) 
     for (size_t i = 0; i < messages.size(); ++i) {
         std::string role = messages[i].get("role").as_string("");
         std::string content = messages[i].get("content").as_string("");
-        if ((role != "user" && role != "assistant" && role != "system") || content.empty()) {
-            error = "invalid session file: bad message at index " + std::to_string(i);
-            return session;
-        }
         std::vector<Attachment> attachments;
         const auto& arr = messages[i].get("attachments");
         if (arr.is_array()) {
@@ -127,6 +127,11 @@ ChatSession ChatSession::from_json(const std::string& json, std::string& error) 
                 std::string data = arr[j].get("base64_data").as_string("");
                 if (!mime.empty() && !data.empty()) attachments.push_back({mime, data});
             }
+        }
+        if ((role != "user" && role != "assistant" && role != "system") ||
+            (content.empty() && attachments.empty())) {
+            error = "invalid session file: bad message at index " + std::to_string(i);
+            return session;
         }
         parsed.push_back({string_to_role(role), content, attachments});
     }

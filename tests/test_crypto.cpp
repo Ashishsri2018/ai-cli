@@ -99,11 +99,55 @@ AI_TEST(ConfigEncryptedStorage) {
     std::string raw_json;
     ASSERT_TRUE(utils::read_file(path, raw_json));
     ASSERT_TRUE(raw_json.find("sk-proj-secret-key-123") == std::string::npos);
-    ASSERT_TRUE(raw_json.find("enc:v2:") != std::string::npos);
+    ASSERT_TRUE(raw_json.find("enc:v3:") != std::string::npos);
 
     // Read back via ConfigManager to verify transparent decryption
     ConfigManager cm2(path);
     auto key_opt = cm2.get_api_key("openai");
     ASSERT_TRUE(key_opt.has_value());
     ASSERT_STREQ(key_opt->c_str(), secret.c_str());
+}
+
+AI_TEST(CryptoV2BackwardCompatibility) {
+    std::string plaintext = "sk-v2-legacy-key";
+    std::vector<uint8_t> salt(16, 0x42);
+    std::vector<uint8_t> nonce(12, 0x24);
+
+    auto keys = crypto::pbkdf2_sha256(crypto::get_machine_key(), salt, 20000, 64);
+    std::vector<uint8_t> enc_key(keys.begin(), keys.begin() + 32);
+    std::vector<uint8_t> mac_key(keys.begin() + 32, keys.end());
+
+    std::vector<uint8_t> stream;
+    uint32_t counter = 0;
+    while (stream.size() < plaintext.size()) {
+        std::vector<uint8_t> input = nonce;
+        input.push_back(static_cast<uint8_t>((counter >> 24) & 0xFF));
+        input.push_back(static_cast<uint8_t>((counter >> 16) & 0xFF));
+        input.push_back(static_cast<uint8_t>((counter >> 8) & 0xFF));
+        input.push_back(static_cast<uint8_t>(counter & 0xFF));
+        ++counter;
+        auto block = crypto::hmac_sha256(enc_key, input);
+        stream.insert(stream.end(), block.begin(), block.end());
+    }
+
+    std::vector<uint8_t> cipher(plaintext.size());
+    for (size_t i = 0; i < plaintext.size(); ++i) {
+        cipher[i] = static_cast<uint8_t>(plaintext[i]) ^ stream[i];
+    }
+
+    std::vector<uint8_t> mac_input = salt;
+    mac_input.insert(mac_input.end(), nonce.begin(), nonce.end());
+    mac_input.insert(mac_input.end(), cipher.begin(), cipher.end());
+    auto tag = crypto::hmac_sha256(mac_key, mac_input);
+
+    std::vector<uint8_t> payload = salt;
+    payload.insert(payload.end(), nonce.begin(), nonce.end());
+    payload.insert(payload.end(), cipher.begin(), cipher.end());
+    payload.insert(payload.end(), tag.begin(), tag.end());
+
+    std::string legacy = "enc:v2:" + crypto::base64_encode(payload);
+    ASSERT_STREQ(crypto::decrypt_key(legacy).c_str(), plaintext.c_str());
+    std::string upgraded = crypto::upgrade_encryption(legacy);
+    ASSERT_TRUE(utils::starts_with(upgraded, "enc:v3:"));
+    ASSERT_STREQ(crypto::decrypt_key(upgraded).c_str(), plaintext.c_str());
 }

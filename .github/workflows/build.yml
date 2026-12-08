@@ -171,11 +171,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download binaries
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Verify binary version matches tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          chmod +x dist/ai-linux-x86_64
+          ./dist/ai-linux-x86_64 --version | grep -q "version ${TAG#v}"
 
       - name: Generate checksums
         run: |

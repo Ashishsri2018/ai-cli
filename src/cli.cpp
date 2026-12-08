@@ -27,32 +27,6 @@ bool is_known_flag(const std::string& arg) {
     return std::find(flags.begin(), flags.end(), arg) != flags.end();
 }
 
-bool parse_number(const std::string& text, double& out, double min_value, double max_value) {
-    if (text.empty()) return false;
-    char* end = nullptr;
-    errno = 0;
-    double value = std::strtod(text.c_str(), &end);
-    if (end != text.c_str() + text.size() || errno == ERANGE ||
-        !std::isfinite(value) || value < min_value || value > max_value) {
-        return false;
-    }
-    out = value;
-    return true;
-}
-
-bool parse_int(const std::string& text, int& out, int min_value, int max_value) {
-    if (text.empty()) return false;
-    char* end = nullptr;
-    errno = 0;
-    long value = std::strtol(text.c_str(), &end, 10);
-    if (end != text.c_str() + text.size() || errno == ERANGE ||
-        value < min_value || value > max_value) {
-        return false;
-    }
-    out = static_cast<int>(value);
-    return true;
-}
-
 void append_query(CliArgs& args, const std::string& arg) {
     if (!args.query.empty()) args.query += " ";
     args.query += arg;
@@ -66,16 +40,23 @@ void read_stdin_if_piped(CliArgs& args) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kStdinWaitMs);
     char buffer[8192];
     pollfd pfd{STDIN_FILENO, POLLIN, 0};
+    bool timed_out = false;
     while (args.stdin_content.size() < kMaxStdinBytes) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now()).count();
-        if (remaining <= 0) break;
+        if (remaining <= 0) {
+            timed_out = true;
+            break;
+        }
         const int ready = ::poll(&pfd, 1, static_cast<int>(remaining));
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (ready == 0) break;
+        if (ready == 0) {
+            timed_out = true;
+            break;
+        }
         const size_t capacity = std::min(sizeof(buffer), kMaxStdinBytes - args.stdin_content.size());
         ssize_t count = ::read(STDIN_FILENO, buffer, capacity);
         if (count < 0) {
@@ -84,6 +65,11 @@ void read_stdin_if_piped(CliArgs& args) {
         }
         if (count == 0) break;
         args.stdin_content.append(buffer, static_cast<size_t>(count));
+    }
+    if (args.stdin_content.size() >= kMaxStdinBytes) {
+        std::cerr << "Warning: stdin truncated after 1 MiB.\n";
+    } else if (timed_out && !args.stdin_content.empty()) {
+        std::cerr << "Warning: stopped reading stdin after 10 seconds; input may be truncated.\n";
     }
 }
 
@@ -163,7 +149,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
         if (arg == "-t" || arg == "--temperature") {
             if (has_value(argc, argv, i)) {
                 std::string value = argv[++i];
-                if (!parse_number(value, args.temperature, 0.0, 2.0)) {
+                if (!utils::parse_double(value, args.temperature, 0.0, 2.0)) {
                     args.error_message = "Invalid temperature '" + value + "'. Use a number between 0 and 2.";
                     args.mode = CliMode::Error;
                     return args;
@@ -227,7 +213,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
                 return args;
             }
             std::string value = argv[++i];
-            if (!parse_int(value, args.max_tokens, 1, 1000000)) {
+            if (!utils::parse_int(value, args.max_tokens, 1, 1000000)) {
                 args.error_message = "Invalid max-tokens '" + value + "'. Use 1..1000000.";
                 args.mode = CliMode::Error;
                 return args;
@@ -251,7 +237,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
             }
             std::string value = argv[++i];
             double seconds = 0.0;
-            if (!parse_number(value, seconds, 1.0, 86400.0)) {
+            if (!utils::parse_double(value, seconds, 1.0, 86400.0)) {
                 args.error_message = "Invalid timeout '" + value + "'. Use a number between 1 and 86400.";
                 args.mode = CliMode::Error;
                 return args;
@@ -294,7 +280,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
     if (show_user_agent) { args.mode = CliMode::ShowUserAgent; return args; }
     if (args.mode == CliMode::CheckQuota || args.mode == CliMode::Doctor) return args;
 
-    if (!force_chat && args.session_name.empty()) read_stdin_if_piped(args);
+    if (!force_chat) read_stdin_if_piped(args);
 
     if (args.query.empty() && args.stdin_content.empty() && args.file_path.empty()) {
         if (args.has_system_prompt) args.mode = CliMode::SetSystemPrompt;

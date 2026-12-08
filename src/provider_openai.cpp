@@ -1,6 +1,8 @@
 #include "ai/provider_openai.hpp"
 #include "ai/utils.hpp"
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 
 namespace ai {
 
@@ -16,13 +18,38 @@ ModelLimits find_model_limits(const std::map<std::string, ModelLimits>& limits, 
     return ModelLimits{};
 }
 
-int effective_output_tokens(const RequestOptions& options, const ModelLimits& limits) {
-    int max_tokens = options.max_tokens > 0 ? options.max_tokens : 4096;
-    if (limits.output <= 0) return max_tokens;
-    bool explicit_value = options.max_tokens_explicit ||
-                          (options.max_tokens > 0 && options.max_tokens != 4096);
-    if (!explicit_value || options.max_tokens <= 0) return limits.output;
-    return std::min(max_tokens, limits.output);
+std::string text_from_json(const Json& root) {
+    if (!root.is_object()) return "";
+    const auto& choices = root.get("choices");
+    if (!choices.is_array() || choices.size() == 0) return "";
+    const auto& choice = choices[0];
+    if (choice.has("message") && choice.get("message").has("content")) {
+        return choice.get("message").get("content").as_string();
+    }
+    if (choice.has("delta") && choice.get("delta").has("content")) {
+        return choice.get("delta").get("content").as_string();
+    }
+    return "";
+}
+
+UsageInfo usage_from_json(const Json& root) {
+    UsageInfo usage;
+    if (!root.is_object()) return usage;
+    const auto& u = root.get("usage");
+    if (u.is_object()) {
+        usage.prompt_tokens = u.get("prompt_tokens").as_int();
+        usage.completion_tokens = u.get("completion_tokens").as_int();
+        usage.total_tokens = u.get("total_tokens").as_int();
+        if (usage.total_tokens == 0 && (usage.prompt_tokens > 0 || usage.completion_tokens > 0)) {
+            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+        }
+        const auto& details = u.get("prompt_tokens_details");
+        if (details.is_object()) {
+            usage.cached_tokens = details.get("cached_tokens").as_int();
+        }
+        usage.has_usage = true;
+    }
+    return usage;
 }
 
 } // namespace
@@ -74,7 +101,7 @@ std::string OpenAIProvider::build_request_body(const ChatSession& session, const
 
     ModelLimits limits = get_model_limits(model);
     if (limits.output > 0 || options.max_tokens_explicit) {
-        int max_output = effective_output_tokens(options, limits);
+        int max_output = resolve_output_tokens(options.max_tokens, options.max_tokens_explicit, limits);
         root[reasoning ? "max_completion_tokens" : "max_tokens"] = max_output;
     }
 
@@ -121,39 +148,25 @@ std::string OpenAIProvider::build_request_body(const ChatSession& session, const
 std::string OpenAIProvider::extract_response_text(const std::string& response_json) const {
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return "";
-    const auto& choices = root.get("choices");
-    if (!choices.is_array() || choices.size() == 0) return "";
-    const auto& choice = choices[0];
-    if (choice.has("message") && choice.get("message").has("content")) {
-        return choice.get("message").get("content").as_string();
-    }
-    if (choice.has("delta") && choice.get("delta").has("content")) {
-        return choice.get("delta").get("content").as_string();
-    }
-    return "";
+    if (!err.empty()) return "";
+    return text_from_json(root);
 }
 
 UsageInfo OpenAIProvider::extract_usage(const std::string& response_json) const {
-    UsageInfo usage;
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return usage;
-    const auto& u = root.get("usage");
-    if (u.is_object()) {
-        usage.prompt_tokens = u.get("prompt_tokens").as_int();
-        usage.completion_tokens = u.get("completion_tokens").as_int();
-        usage.total_tokens = u.get("total_tokens").as_int();
-        if (usage.total_tokens == 0 && (usage.prompt_tokens > 0 || usage.completion_tokens > 0)) {
-            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-        }
-        const auto& details = u.get("prompt_tokens_details");
-        if (details.is_object()) {
-            usage.cached_tokens = details.get("cached_tokens").as_int();
-        }
-        usage.has_usage = true;
-    }
-    return usage;
+    if (!err.empty()) return UsageInfo{};
+    return usage_from_json(root);
+}
+
+ParsedResponse OpenAIProvider::parse_response(const std::string& response_json) const {
+    ParsedResponse parsed;
+    std::string err;
+    Json root = Json::parse(response_json, err);
+    if (!err.empty()) return parsed;
+    parsed.text = text_from_json(root);
+    parsed.usage = usage_from_json(root);
+    return parsed;
 }
 
 void OpenAIProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer, StreamCallback callback, UsageCallback usage_callback) {
@@ -164,11 +177,15 @@ void OpenAIProvider::process_stream_chunk(const std::string& raw_chunk, std::str
         std::string data = utils::trim(line.substr(5));
         if (data.empty() || data == "[DONE]") return;
 
-        std::string token = extract_response_text(data);
+        std::string err;
+        Json root = Json::parse(data, err);
+        if (!err.empty()) return;
+
+        std::string token = text_from_json(root);
         if (!token.empty() && callback) callback(token);
 
         if (usage_callback) {
-            UsageInfo usage = extract_usage(data);
+            UsageInfo usage = usage_from_json(root);
             if (usage.has_usage) usage_callback(usage);
         }
     });

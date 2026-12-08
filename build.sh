@@ -93,8 +93,9 @@ elif command -v curl-config >/dev/null 2>&1; then
     CURL_LIBS="$(curl-config --libs)"
 fi
 
-PROBE_SRC="$(mktemp /tmp/ai_curl_probe.XXXXXX.cpp)"
-PROBE_BIN="$(mktemp /tmp/ai_curl_probe.XXXXXX.bin)"
+PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ai_curl_probe.XXXXXX")"
+PROBE_SRC="$PROBE_DIR/probe.cpp"
+PROBE_BIN="$PROBE_DIR/probe"
 printf '#include <curl/curl.h>\nint main() { return curl_easy_init() ? 0 : 1; }\n' > "$PROBE_SRC"
 if ! "$COMPILER" -std=c++17 $CURL_CFLAGS -x c++ "$PROBE_SRC" -o "$PROBE_BIN" $CURL_LIBS >/dev/null 2>&1 || ! "$PROBE_BIN"; then
     echo -e "${RED}Error: libcurl headers/library not usable.${RESET}"
@@ -106,10 +107,10 @@ if ! "$COMPILER" -std=c++17 $CURL_CFLAGS -x c++ "$PROBE_SRC" -o "$PROBE_BIN" $CU
     else
         echo -e "  Install libcurl development headers for your system."
     fi
-    rm -f "$PROBE_SRC" "$PROBE_BIN"
+    rm -rf "$PROBE_DIR"
     exit 1
 fi
-rm -f "$PROBE_SRC" "$PROBE_BIN"
+rm -rf "$PROBE_DIR"
 echo -e "  libcurl headers  : ${GREEN}Found${RESET}"
 echo -e "  libcurl flags    : ${GREEN}${CURL_LIBS}${RESET}"
 

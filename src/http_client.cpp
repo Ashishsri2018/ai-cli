@@ -2,6 +2,7 @@
 #include "ai/utils.hpp"
 #include <curl/curl.h>
 #include <algorithm>
+#include <csignal>
 #include <mutex>
 #include <exception>
 #include <utility>
@@ -11,7 +12,12 @@ namespace ai {
 namespace {
 std::once_flag curl_init_flag_;
 void curl_global_cleanup_handler() { curl_global_cleanup(); }
+volatile std::sig_atomic_t g_stream_cancelled = 0;
 } // namespace
+
+void request_stream_cancel() { g_stream_cancelled = 1; }
+void clear_stream_cancel() { g_stream_cancelled = 0; }
+bool stream_cancel_requested() { return g_stream_cancelled != 0; }
 
 CurlHttpClient::CurlHttpClient(std::string user_agent) : user_agent_(std::move(user_agent)) {
     if (user_agent_.empty()) user_agent_ = default_user_agent();
@@ -34,13 +40,17 @@ size_t write_string_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     return total_size;
 }
 
-constexpr size_t kMaxBufferedStreamBody = 1024 * 1024;
+constexpr size_t kMaxBufferedStreamBody = 64 * 1024;
 
 struct StreamContext {
     StreamChunkCallback callback;
     std::string full_response;
     std::exception_ptr error;
 };
+
+int stream_progress_cb(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    return g_stream_cancelled ? 1 : 0;
+}
 
 size_t write_stream_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t total_size = size * nmemb;
@@ -159,12 +169,19 @@ HttpResponse CurlHttpClient::post_stream(const std::string& url, const std::vect
     StreamContext ctx{std::move(on_chunk), "", nullptr};
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_stream_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, stream_progress_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, nullptr);
 
     CURLcode res = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp.status_code);
     resp.body = std::move(ctx.full_response);
     resp.success = (res == CURLE_OK && ctx.error == nullptr && resp.status_code >= 200 && resp.status_code < 300);
-    if (!resp.success) resp.error = request_error(res, resp, error_buffer);
+    if (!resp.success && res == CURLE_ABORTED_BY_CALLBACK && stream_cancel_requested()) {
+        resp.error = "Request cancelled.";
+    } else if (!resp.success) {
+        resp.error = request_error(res, resp, error_buffer);
+    }
     if (ctx.error) std::rethrow_exception(ctx.error);
     return resp;
 }

@@ -2,9 +2,12 @@
 
 #include <vector>
 #include <string>
+#include <cstddef>
 #include "ai/types.hpp"
 
 namespace ai {
+
+inline constexpr size_t kMaxSessionFileBytes = 64 * 1024 * 1024;
 
 class ChatSession {
 public:
@@ -22,6 +25,7 @@ public:
     const std::vector<ChatMessage>& get_messages() const;
     void set_messages(const std::vector<ChatMessage>& messages);
     void trim(size_t max_messages);
+    void pop_back();
     size_t estimated_tokens() const;
     bool trim_to_token_budget(size_t max_tokens);
     std::string to_json() const;

@@ -44,10 +44,18 @@ TEST_OBJS = $(TEST_SRCS:.cpp=.o)
 
 TARGET = ai
 TEST_TARGET = run_tests
+BUILD_FLAGS_STAMP = .build_flags
 
-.PHONY: all clean test install
+.PHONY: all clean test install FORCE
 
 all: $(TARGET)
+
+$(BUILD_FLAGS_STAMP): FORCE
+	@echo '$(CXX) $(CXXFLAGS) $(LDFLAGS)' | cmp -s - $@ || echo '$(CXX) $(CXXFLAGS) $(LDFLAGS)' > $@
+
+FORCE:
+
+$(OBJS) $(MAIN_OBJ) $(TEST_OBJS): $(BUILD_FLAGS_STAMP)
 
 $(TARGET): $(OBJS) $(MAIN_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
@@ -69,4 +77,4 @@ DEPS = $(OBJS:.o=.d) $(MAIN_OBJ:.o=.d) $(TEST_OBJS:.o=.d)
 -include $(DEPS)
 
 clean:
-	rm -f $(OBJS) $(MAIN_OBJ) $(TEST_OBJS) $(DEPS) $(TARGET) $(TEST_TARGET)
+	rm -f $(OBJS) $(MAIN_OBJ) $(TEST_OBJS) $(DEPS) $(TARGET) $(TEST_TARGET) $(BUILD_FLAGS_STAMP)

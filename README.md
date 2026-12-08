@@ -6,8 +6,8 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
 
 ## Features
 
-- **Zero third-party C++ libraries**: C++17 + system `libcurl`; built-in RFC-8259 JSON parser/serializer, SHA-256/HMAC/PBKDF2 and Base64.
-- **Encrypted key storage**: keys are stored as `enc:v2:...` using PBKDF2-HMAC-SHA256 with a random per-record salt, an authenticated encrypt-then-MAC stream cipher, and strict base64 validation. Legacy `enc:v1:` records are read and upgraded automatically. File mode is `0600`. Environment variables are supported and take over when a stored key is unusable.
+- **Zero third-party C++ libraries**: C++17 + system `libcurl`; built-in RFC-8259 JSON parser/serializer, SHA-256/HMAC/PBKDF2/HKDF and Base64.
+- **Encrypted key storage**: keys are stored as `enc:v3:...` using HKDF-SHA256 with a random per-record salt, an authenticated encrypt-then-MAC stream cipher, and strict base64 validation. Legacy `enc:v2:` and `enc:v1:` records are read and upgraded automatically. File mode is `0600`. Environment variables are supported and take over when a stored key is unusable.
   - Note: without an OS keyring this is *at-rest obfuscation bound to the machine*, not protection against a local attacker with your user privileges. For high-value keys prefer environment variables injected by a secret manager.
 - **Secrets never leak into URLs or logs**: Gemini keys go in the `x-goog-api-key` header; auth headers and key material are redacted from errors; redirects are disabled so credentials cannot be forwarded to another host.
 - **Strict, safe parsing**: full-input JSON validation, surrogate-pair decoding, depth limits, strict CLI flag validation with `--` support, bounded stdin/file input.
@@ -248,7 +248,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 make test        # 95 unit tests
 ```
 
-Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, `-q all` decryption, and Markdown rendering, streaming, links, and ANSI sanitization.
+Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1/v2 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, `-q all` decryption, and Markdown rendering, streaming, links, and ANSI sanitization.
 
 ---
 

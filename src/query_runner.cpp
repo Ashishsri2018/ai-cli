@@ -42,12 +42,6 @@ std::string format_headers(const std::vector<std::string>& headers) {
     return utils::redact_secrets(out);
 }
 
-std::string failure_message(const HttpResponse& resp) {
-    std::string reason = !resp.error.empty() ? resp.error
-                                             : ("HTTP " + std::to_string(resp.status_code) + " - " + resp.body);
-    return utils::redact_secrets(reason) + utils::http_error_hint(resp.status_code);
-}
-
 bool emit_output(const std::string& text, const std::string& output_path) {
     if (output_path.empty()) {
         std::cout << text << "\n";
@@ -60,18 +54,13 @@ bool emit_output(const std::string& text, const std::string& output_path) {
     return true;
 }
 
-int resolve_output_tokens(int requested, bool explicit_limit, const ModelLimits& limits) {
-    if (limits.output <= 0) return requested;
-    bool explicit_value = explicit_limit || (requested > 0 && requested != 4096);
-    if (!explicit_value || requested <= 0) return limits.output;
-    return std::min(requested, limits.output);
-}
-
-size_t resolve_prompt_budget(const ModelLimits& limits, int output_tokens) {
-    int budget = limits.context;
-    if (budget > 0 && output_tokens > 0 && output_tokens < budget) budget -= output_tokens;
-    if (limits.input > 0 && (budget <= 0 || limits.input < budget)) budget = limits.input;
-    return budget > 0 ? static_cast<size_t>(budget) : 0;
+bool persist_session(const ChatSession& session, const std::string& name) {
+    if (name.empty()) return true;
+    if (!utils::write_file(utils::get_session_path(name), session.to_json(), true)) {
+        term::print_error("Could not save session '" + name + "'.");
+        return false;
+    }
+    return true;
 }
 
 bool check_prompt_budget(const ChatSession& session, const ModelLimits& limits,
@@ -90,9 +79,13 @@ bool build_query_input(const CliArgs& args, std::string& full_query, std::vector
     }
     if (!args.file_path.empty()) {
         std::string file_content;
-        if (!utils::read_file(args.file_path, file_content, 256 * 1024)) {
+        bool truncated = false;
+        if (!utils::read_file(args.file_path, file_content, 256 * 1024, &truncated)) {
             term::print_error("Cannot read file: " + args.file_path);
             return false;
+        }
+        if (truncated) {
+            std::cerr << "Warning: attached first 256 KiB of " << args.file_path << "\n";
         }
         if (utils::looks_binary(file_content)) {
             term::print_error("File appears to be binary: " + args.file_path);
@@ -122,7 +115,13 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     auto api_key_opt = cm.get_api_key(prov_name);
     std::string api_key = api_key_opt.value_or("");
     if (api_key.empty() && prov_name != "ollama" && !cm.is_custom_provider(prov_name)) {
-        term::print_error("No API key for provider '" + prov_name + "'. Set via: ai --set api <key> " + prov_name);
+        if (cm.had_decrypt_failure(prov_name)) {
+            term::print_error("Stored API key for provider '" + prov_name +
+                              "' could not be decrypted (machine identity changed?). Set it again via: ai --set api <key> " +
+                              prov_name);
+        } else {
+            term::print_error("No API key for provider '" + prov_name + "'. Set via: ai --set api <key> " + prov_name);
+        }
         return false;
     }
 
@@ -136,7 +135,29 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     ModelLimits limits = provider->get_model_limits(model);
     std::string sys_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
     double temp = args.has_temperature ? args.temperature : cm.get_temperature();
-    ChatSession session(sys_prompt);
+    ChatSession session;
+
+    if (!args.session_name.empty()) {
+        std::string content;
+        bool truncated = false;
+        if (utils::read_file(utils::get_session_path(args.session_name), content,
+                             kMaxSessionFileBytes, &truncated)) {
+            if (truncated) {
+                term::print_error("Session '" + args.session_name +
+                                  "' is too large to load (limit 64 MiB).");
+                return false;
+            }
+            std::string error;
+            ChatSession loaded = ChatSession::from_json(content, error);
+            if (!error.empty()) {
+                term::print_error(error);
+                return false;
+            }
+            session = std::move(loaded);
+            if (!args.has_system_prompt) sys_prompt = session.get_system_prompt();
+        }
+    }
+    session.set_system_prompt(sys_prompt);
 
     std::string full_query;
     std::vector<Attachment> images;
@@ -218,51 +239,62 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
         if (!resp.success) {
             if (render_markdown) display.finish();
             if (border_open) term::print_horizontal_border();
-            term::print_error("Request failed: " + failure_message(resp));
+            term::print_error("Request failed: " + utils::http_failure_message(resp));
             return false;
         }
+        bool output_ok = true;
         if (opt.json_output) {
             Json result = Json::object();
             result["text"] = collected;
             if (usage.has_usage) result["usage"] = usage_to_json(usage);
-            return emit_output(result.dump(), args.output_path);
+            output_ok = emit_output(result.dump(), args.output_path);
+        } else {
+            if (writing_to_file) {
+                output_ok = emit_output(collected, args.output_path);
+            } else if (render_markdown) {
+                display.finish();
+            }
+            if (output_ok) {
+                if (border_open) {
+                    term::print_horizontal_border();
+                } else if (!writing_to_file) {
+                    std::cout << "\n";
+                }
+                if (args.show_usage) term::print_usage(usage);
+            }
         }
-        if (writing_to_file) {
-            if (!emit_output(collected, args.output_path)) return false;
-        } else if (render_markdown) {
-            display.finish();
-        }
-        if (border_open) {
-            term::print_horizontal_border();
-        } else if (!writing_to_file && !opt.json_output) {
-            std::cout << "\n";
-        }
-        if (args.show_usage) term::print_usage(usage);
-        return true;
+        if (!output_ok) return false;
+        if (!collected.empty()) session.add_assistant_message(collected);
+        return persist_session(session, args.session_name);
     }
 
     HttpResponse resp = timeout > 0 ? http_client.post(url, headers, body, timeout)
                                     : http_client.post(url, headers, body);
     if (!resp.success) {
-        term::print_error("Request failed: " + failure_message(resp));
+        term::print_error("Request failed: " + utils::http_failure_message(resp));
         return false;
     }
-    if (opt.json_output) return emit_output(resp.body, args.output_path);
-    std::string response_text = provider->extract_response_text(resp.body);
-    if (opt.markdown && args.output_path.empty() && term::is_stdout_tty()) {
+    ParsedResponse parsed;
+    if (!opt.json_output || !args.session_name.empty()) {
+        parsed = provider->parse_response(resp.body);
+    }
+    if (opt.json_output) {
+        if (!emit_output(resp.body, args.output_path)) return false;
+    } else if (opt.markdown && args.output_path.empty() && term::is_stdout_tty()) {
         bool show_border = term::is_color_enabled();
         if (show_border) term::print_horizontal_border();
         md::Options md_options;
         md_options.color = term::is_color_enabled();
         md_options.width = term::terminal_width();
         md::Renderer display(std::cout, md_options);
-        display.render(response_text);
+        display.render(parsed.text);
         if (show_border) term::print_horizontal_border();
-    } else if (!emit_output(response_text, args.output_path)) {
+    } else if (!emit_output(parsed.text, args.output_path)) {
         return false;
     }
-    if (args.show_usage) term::print_usage(provider->extract_usage(resp.body));
-    return true;
+    if (args.show_usage && !opt.json_output) term::print_usage(parsed.usage);
+    if (!parsed.text.empty()) session.add_assistant_message(parsed.text);
+    return persist_session(session, args.session_name);
 }
 
 } // namespace ai

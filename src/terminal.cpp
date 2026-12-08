@@ -189,6 +189,19 @@ bool word_move_modifier(const std::string& params) {
     return modifier == 3 || modifier == 5 || modifier == 7 || modifier == 9;
 }
 
+struct termios g_raw_saved_termios{};
+bool g_raw_termios_active = false;
+
+void raw_terminal_signal_handler(int signo) {
+    if (g_raw_termios_active) {
+        static const char disable_bracketed_paste[] = "\033[?2004l";
+        (void)!::write(STDOUT_FILENO, disable_bracketed_paste, sizeof(disable_bracketed_paste) - 1);
+        tcsetattr(STDIN_FILENO, TCSANOW, &g_raw_saved_termios);
+        g_raw_termios_active = false;
+    }
+    _exit(128 + signo);
+}
+
 class RawTerminal {
 public:
     RawTerminal() {
@@ -200,13 +213,21 @@ public:
         raw.c_cc[VTIME] = 0;
         active_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
         if (active_) {
+            g_raw_saved_termios = saved_;
+            g_raw_termios_active = true;
+            std::signal(SIGTERM, raw_terminal_signal_handler);
+            std::signal(SIGHUP, raw_terminal_signal_handler);
+            std::signal(SIGQUIT, raw_terminal_signal_handler);
             std::cout << "\033[?2004h" << std::flush;
         }
     }
-    ~RawTerminal() {
+    ~RawTerminal() { restore(); }
+    void restore() {
         if (!active_) return;
         std::cout << "\033[?2004l" << std::flush;
         tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+        g_raw_termios_active = false;
+        active_ = false;
     }
     bool active() const { return active_; }
 
@@ -454,6 +475,24 @@ bool read_line(const std::string& prompt, std::string& out, bool* block_open) {
     return editor.read(out);
 }
 
+bool read_secret_line(const std::string& prompt, std::string& out) {
+    out.clear();
+    if (!is_stdin_tty()) return static_cast<bool>(std::getline(std::cin, out));
+
+    struct termios saved{};
+    bool masked = false;
+    if (tcgetattr(STDIN_FILENO, &saved) == 0) {
+        struct termios quiet = saved;
+        quiet.c_lflag &= static_cast<tcflag_t>(~ECHO);
+        masked = tcsetattr(STDIN_FILENO, TCSANOW, &quiet) == 0;
+    }
+    std::cout << prompt << std::flush;
+    bool ok = static_cast<bool>(std::getline(std::cin, out));
+    if (masked) tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+    std::cout << "\n" << std::flush;
+    return ok;
+}
+
 void set_color_enabled(bool enabled) {
     g_color_enabled = enabled;
 }
@@ -629,12 +668,12 @@ void print_completion(const std::string& shell) {
                   << "  COMPREPLY=( $(compgen -W \"" << flags << "\" -- \"$cur\") )\n"
                   << "}\ncomplete -F _ai_completion ai\n";
     } else if (shell == "zsh") {
-        std::cout << "#compdef ai\n_arguments '*: :->args' \\\n"
-                  << "  '-p[provider]' '-m[model]' '-s[system prompt]' '-t[temperature]' \\\n"
-                  << "  '-u[show usage]' '-q[quota]' '-c[chat]' \\\n"
-                  << "  '--provider=' '--model=' '--system=' '--temperature=' '--ua=' '--user-agent=' \\\n"
-                  << "  '--file=' '--session=' '--timeout=' '--completion=' \\\n"
-                  << "  '--no-stream' '--raw' '--list' '--set' '--del' '--help' '--version'\n";
+        std::cout << "#compdef ai\n_arguments '*: :->args'";
+        for (const auto& flag : utils::split(flags, ' ')) {
+            if (flag == "--") continue;
+            std::cout << " \\\n  '" << flag << "'";
+        }
+        std::cout << "\n";
     } else if (shell == "fish") {
         std::cout << "# fish completion for ai\n";
         for (const auto& flag : utils::split(flags, ' ')) {

@@ -5,8 +5,36 @@ namespace ai {
 
 namespace {
 
-std::string join_url(const std::string& base, const std::string& path) {
-    return (utils::ends_with(base, "/") ? base.substr(0, base.size() - 1) : base) + path;
+std::string text_from_json(const Json& root) {
+    if (!root.is_object()) return "";
+    const auto& candidates = root.get("candidates");
+    if (!candidates.is_array() || candidates.size() == 0) return "";
+    const auto& parts = candidates[0].get("content").get("parts");
+    if (!parts.is_array()) return "";
+
+    std::string text;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].get("thought").as_bool(false)) continue;
+        text += parts[i].get("text").as_string("");
+    }
+    return text;
+}
+
+UsageInfo usage_from_json(const Json& root) {
+    UsageInfo usage;
+    if (!root.is_object()) return usage;
+    const auto& meta = root.get("usageMetadata");
+    if (meta.is_object()) {
+        usage.prompt_tokens = meta.get("promptTokenCount").as_int();
+        usage.completion_tokens = meta.get("candidatesTokenCount").as_int();
+        usage.total_tokens = meta.get("totalTokenCount").as_int();
+        usage.cached_tokens = meta.get("cachedContentTokenCount").as_int();
+        if (usage.total_tokens == 0 && (usage.prompt_tokens > 0 || usage.completion_tokens > 0)) {
+            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+        }
+        usage.has_usage = true;
+    }
+    return usage;
 }
 
 } // namespace
@@ -14,7 +42,7 @@ std::string join_url(const std::string& base, const std::string& path) {
 std::string GoogleGeminiProvider::get_endpoint(const std::string& model, const std::string&, bool stream) const {
     std::string m = model.empty() ? get_default_model() : model;
     const char* action = stream ? ":streamGenerateContent?alt=sse" : ":generateContent";
-    return join_url(base_url_, "/models/" + m + action);
+    return utils::join_url(base_url_, "/models/" + m + action);
 }
 
 std::vector<std::string> GoogleGeminiProvider::get_headers(const std::string& api_key) const {
@@ -62,6 +90,11 @@ std::string GoogleGeminiProvider::build_request_body(const ChatSession& session,
 
     Json gen_config = Json::object();
     gen_config["temperature"] = options.temperature;
+    if (options.max_tokens > 0) {
+        gen_config["maxOutputTokens"] = resolve_output_tokens(options.max_tokens,
+                                                              options.max_tokens_explicit,
+                                                              ModelLimits{});
+    }
     root["generationConfig"] = gen_config;
     return root.dump();
 }
@@ -69,37 +102,25 @@ std::string GoogleGeminiProvider::build_request_body(const ChatSession& session,
 std::string GoogleGeminiProvider::extract_response_text(const std::string& response_json) const {
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return "";
-    const auto& candidates = root.get("candidates");
-    if (!candidates.is_array() || candidates.size() == 0) return "";
-    const auto& parts = candidates[0].get("content").get("parts");
-    if (!parts.is_array()) return "";
-
-    std::string text;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (parts[i].get("thought").as_bool(false)) continue;
-        text += parts[i].get("text").as_string("");
-    }
-    return text;
+    if (!err.empty()) return "";
+    return text_from_json(root);
 }
 
 UsageInfo GoogleGeminiProvider::extract_usage(const std::string& response_json) const {
-    UsageInfo usage;
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return usage;
-    const auto& meta = root.get("usageMetadata");
-    if (meta.is_object()) {
-        usage.prompt_tokens = meta.get("promptTokenCount").as_int();
-        usage.completion_tokens = meta.get("candidatesTokenCount").as_int();
-        usage.total_tokens = meta.get("totalTokenCount").as_int();
-        usage.cached_tokens = meta.get("cachedContentTokenCount").as_int();
-        if (usage.total_tokens == 0 && (usage.prompt_tokens > 0 || usage.completion_tokens > 0)) {
-            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-        }
-        usage.has_usage = true;
-    }
-    return usage;
+    if (!err.empty()) return UsageInfo{};
+    return usage_from_json(root);
+}
+
+ParsedResponse GoogleGeminiProvider::parse_response(const std::string& response_json) const {
+    ParsedResponse parsed;
+    std::string err;
+    Json root = Json::parse(response_json, err);
+    if (!err.empty()) return parsed;
+    parsed.text = text_from_json(root);
+    parsed.usage = usage_from_json(root);
+    return parsed;
 }
 
 void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer,
@@ -111,11 +132,15 @@ void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, st
         std::string data = utils::trim(line.substr(5));
         if (data.empty() || data == "[DONE]") return;
 
-        std::string text = extract_response_text(data);
+        std::string err;
+        Json root = Json::parse(data, err);
+        if (!err.empty()) return;
+
+        std::string text = text_from_json(root);
         if (!text.empty() && callback) callback(text);
 
         if (usage_callback) {
-            UsageInfo usage = extract_usage(data);
+            UsageInfo usage = usage_from_json(root);
             if (usage.has_usage) usage_callback(usage);
         }
     });
@@ -123,7 +148,7 @@ void GoogleGeminiProvider::process_stream_chunk(const std::string& raw_chunk, st
 
 std::vector<std::string> GoogleGeminiProvider::list_models(IHttpClient& client, const std::string& api_key) {
     std::vector<std::string> models;
-    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
+    HttpResponse resp = client.get(utils::join_url(base_url_, "/models"), get_headers(api_key));
     if (!resp.success) return models;
 
     std::string err;
@@ -162,7 +187,7 @@ QuotaInfo GoogleGeminiProvider::check_quota(IHttpClient& client, const std::stri
         return q;
     }
 
-    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
+    HttpResponse resp = client.get(utils::join_url(base_url_, "/models"), get_headers(api_key));
     if (resp.success && resp.status_code == 200) {
         q.supported = true;
         q.success = true;

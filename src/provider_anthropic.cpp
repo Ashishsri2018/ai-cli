@@ -1,18 +1,71 @@
 #include "ai/provider_anthropic.hpp"
 #include "ai/utils.hpp"
+#include <algorithm>
 
 namespace ai {
 
 namespace {
 
-std::string join_url(const std::string& base, const std::string& path) {
-    return (utils::ends_with(base, "/") ? base.substr(0, base.size() - 1) : base) + path;
+std::string text_from_json(const Json& root) {
+    if (!root.is_object()) return "";
+
+    if (root.get("type").as_string("") == "content_block_delta") {
+        const auto& delta = root.get("delta");
+        if (delta.get("type").as_string("") == "text_delta") {
+            return delta.get("text").as_string("");
+        }
+        return "";
+    }
+
+    const auto& content = root.get("content");
+    if (!content.is_array()) return "";
+    std::string text;
+    for (size_t i = 0; i < content.size(); ++i) {
+        if (content[i].get("type").as_string("text") != "text") continue;
+        text += content[i].get("text").as_string("");
+    }
+    return text;
+}
+
+UsageInfo usage_from_json(const Json& root) {
+    UsageInfo usage;
+    if (!root.is_object()) return usage;
+
+    if (root.get("type").as_string("") == "message_start") {
+        const auto& msg = root.get("message");
+        if (msg.is_object() && msg.has("usage")) {
+            const auto& u = msg.get("usage");
+            usage.prompt_tokens = u.get("input_tokens").as_int();
+            usage.completion_tokens = u.get("output_tokens").as_int();
+            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+            usage.cached_tokens = u.get("cache_read_input_tokens").as_int();
+            usage.has_usage = true;
+        }
+        return usage;
+    }
+
+    if (root.get("type").as_string("") == "message_delta" && root.has("usage")) {
+        const auto& u = root.get("usage");
+        usage.completion_tokens = u.get("output_tokens").as_int();
+        usage.has_usage = true;
+        return usage;
+    }
+
+    const auto& u = root.get("usage");
+    if (u.is_object()) {
+        usage.prompt_tokens = u.get("input_tokens").as_int();
+        usage.completion_tokens = u.get("output_tokens").as_int();
+        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+        usage.cached_tokens = u.get("cache_read_input_tokens").as_int();
+        usage.has_usage = true;
+    }
+    return usage;
 }
 
 } // namespace
 
 std::string AnthropicProvider::get_endpoint(const std::string&, const std::string&, bool) const {
-    return join_url(base_url_, "/messages");
+    return utils::join_url(base_url_, "/messages");
 }
 
 std::vector<std::string> AnthropicProvider::get_headers(const std::string& api_key) const {
@@ -27,7 +80,7 @@ std::string AnthropicProvider::build_request_body(const ChatSession& session, co
     Json root = Json::object();
     root["model"] = options.model.empty() ? get_default_model() : options.model;
     root["max_tokens"] = options.max_tokens > 0 ? options.max_tokens : 4096;
-    if (options.temperature > 0.0) root["temperature"] = options.temperature;
+    if (options.temperature > 0.0) root["temperature"] = std::min(options.temperature, 1.0);
     root["stream"] = options.stream;
 
     std::string sys = !options.system_prompt.empty() ? options.system_prompt : session.get_system_prompt();
@@ -67,61 +120,25 @@ std::string AnthropicProvider::build_request_body(const ChatSession& session, co
 std::string AnthropicProvider::extract_response_text(const std::string& response_json) const {
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return "";
-
-    if (root.get("type").as_string("") == "content_block_delta") {
-        const auto& delta = root.get("delta");
-        if (delta.get("type").as_string("") == "text_delta") {
-            return delta.get("text").as_string("");
-        }
-        return "";
-    }
-
-    const auto& content = root.get("content");
-    if (!content.is_array()) return "";
-    std::string text;
-    for (size_t i = 0; i < content.size(); ++i) {
-        if (content[i].get("type").as_string("text") != "text") continue;
-        text += content[i].get("text").as_string("");
-    }
-    return text;
+    if (!err.empty()) return "";
+    return text_from_json(root);
 }
 
 UsageInfo AnthropicProvider::extract_usage(const std::string& response_json) const {
-    UsageInfo usage;
     std::string err;
     Json root = Json::parse(response_json, err);
-    if (!err.empty() || !root.is_object()) return usage;
+    if (!err.empty()) return UsageInfo{};
+    return usage_from_json(root);
+}
 
-    if (root.get("type").as_string("") == "message_start") {
-        const auto& msg = root.get("message");
-        if (msg.is_object() && msg.has("usage")) {
-            const auto& u = msg.get("usage");
-            usage.prompt_tokens = u.get("input_tokens").as_int();
-            usage.completion_tokens = u.get("output_tokens").as_int();
-            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-            usage.cached_tokens = u.get("cache_read_input_tokens").as_int();
-            usage.has_usage = true;
-            return usage;
-        }
-    }
-
-    if (root.get("type").as_string("") == "message_delta" && root.has("usage")) {
-        const auto& u = root.get("usage");
-        usage.completion_tokens = u.get("output_tokens").as_int();
-        usage.has_usage = true;
-        return usage;
-    }
-
-    const auto& u = root.get("usage");
-    if (u.is_object()) {
-        usage.prompt_tokens = u.get("input_tokens").as_int();
-        usage.completion_tokens = u.get("output_tokens").as_int();
-        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-        usage.cached_tokens = u.get("cache_read_input_tokens").as_int();
-        usage.has_usage = true;
-    }
-    return usage;
+ParsedResponse AnthropicProvider::parse_response(const std::string& response_json) const {
+    ParsedResponse parsed;
+    std::string err;
+    Json root = Json::parse(response_json, err);
+    if (!err.empty()) return parsed;
+    parsed.text = text_from_json(root);
+    parsed.usage = usage_from_json(root);
+    return parsed;
 }
 
 void AnthropicProvider::process_stream_chunk(const std::string& raw_chunk, std::string& line_buffer,
@@ -133,13 +150,14 @@ void AnthropicProvider::process_stream_chunk(const std::string& raw_chunk, std::
         std::string data = utils::trim(line.substr(5));
         if (data.empty() || data == "[DONE]") return;
 
-        std::string token = extract_response_text(data);
-        if (!token.empty() && callback) callback(token);
-
-        if (!usage_callback) return;
         std::string err;
         Json root = Json::parse(data, err);
         if (!err.empty() || !root.is_object()) return;
+
+        std::string token = text_from_json(root);
+        if (!token.empty() && callback) callback(token);
+
+        if (!usage_callback) return;
         std::string type = root.get("type").as_string("");
         if (type == "message_start") {
             stream_usage_ = UsageInfo{};
@@ -166,7 +184,7 @@ void AnthropicProvider::process_stream_chunk(const std::string& raw_chunk, std::
 
 std::vector<std::string> AnthropicProvider::list_models(IHttpClient& client, const std::string& api_key) {
     std::vector<std::string> models;
-    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
+    HttpResponse resp = client.get(utils::join_url(base_url_, "/models"), get_headers(api_key));
     if (!resp.success) return models;
 
     std::string err;
@@ -193,7 +211,7 @@ QuotaInfo AnthropicProvider::check_quota(IHttpClient& client, const std::string&
         return q;
     }
 
-    HttpResponse resp = client.get(join_url(base_url_, "/models"), get_headers(api_key));
+    HttpResponse resp = client.get(utils::join_url(base_url_, "/models"), get_headers(api_key));
     if (resp.success && resp.status_code == 200) {
         q.supported = true;
         q.success = true;

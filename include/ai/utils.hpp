@@ -17,11 +17,15 @@ std::vector<std::string> split(const std::string& str, char delimiter);
 std::string replace_all(std::string str, const std::string& from, const std::string& to);
 
 std::string redact_secrets(const std::string& text);
-bool next_sse_line(std::string& buffer, std::string& line);
 void consume_sse_lines(std::string& buffer, const std::function<void(const std::string&)>& on_line);
 bool looks_binary(const std::string& data);
 bool load_image_attachment(const std::string& path, Attachment& out, std::string& error);
 std::string http_error_hint(long status_code);
+std::string http_failure_message(const HttpResponse& response);
+std::string join_url(const std::string& base, const std::string& path);
+
+bool parse_double(const std::string& text, double& out, double min_value, double max_value);
+bool parse_int(const std::string& text, int& out, int min_value, int max_value);
 
 std::string get_home_dir();
 std::string get_config_dir();
@@ -30,9 +34,8 @@ std::string get_sessions_dir();
 std::string get_session_path(const std::string& name);
 
 bool read_file(const std::string& path, std::string& out_content,
-               size_t max_bytes = 8 * 1024 * 1024);
+               size_t max_bytes = 8 * 1024 * 1024, bool* truncated = nullptr);
 bool write_file(const std::string& path, const std::string& content, bool secure = false);
-bool create_directories(const std::string& path);
 std::optional<std::string> get_env(const std::string& var_name);
 
 } // namespace ai::utils
