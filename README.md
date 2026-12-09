@@ -11,11 +11,11 @@ A lightweight, ultra-fast CLI for talking to cloud LLMs from the terminal. Singl
   - Note: without an OS keyring this is *at-rest obfuscation bound to the machine*, not protection against a local attacker with your user privileges. For high-value keys prefer environment variables injected by a secret manager.
 - **Secrets never leak into URLs or logs**: Gemini keys go in the `x-goog-api-key` header; auth headers and key material are redacted from errors; redirects are disabled so credentials cannot be forwarded to another host.
 - **Strict, safe parsing**: full-input JSON validation, surrogate-pair decoding, depth limits, strict CLI flag validation with `--` support, bounded stdin/file input.
-- **Multi-provider**: Google Gemini, OpenAI, Anthropic Claude, Groq, DeepSeek, OpenRouter, Ollama, and any OpenAI-compatible endpoint. Custom providers can be declared in `config.json` with per-model request options.
+- **Multi-provider**: Google Gemini, OpenAI, Anthropic Claude, Groq, DeepSeek, OpenRouter, Ollama, and any OpenAI-compatible endpoint. Add custom OpenAI-compatible providers interactively with `ai --add-provider` (or `/provider add` in chat); advanced options can still be declared in `config.json`.
 - **Bare flag inspection**: `ai -p`, `ai -m`, `ai -s`, `ai -t`, `ai -q`.
 - **Token usage** (`-u`): prompt/completion/cached/total counts in single queries and REPL (`/usage [on|off]`).
 - **Quota & balance** (`-q`, `--balance`): live DeepSeek balance, OpenRouter credits, key verification for Gemini/OpenAI/Anthropic/Groq, `ai -q all`.
-- **REPL extras**: `/new [name]` starts a fresh chat (saving the current named session first), `/models`, `/model`, `/provider`, `/system [prompt]` (`/system` shows it, `/system ""` clears it), `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`. Prefix a message with `//` to send text beginning with `/`; arrow keys, Home/End, Delete and Ctrl/Alt word movement edit the current line, PageUp/PageDown no longer insert escape sequences, and bracketed paste is supported. Loaded sessions show a preview of their first and latest messages, and user input is framed by green horizontal rules.
+- **REPL extras**: `/new [name]` starts a fresh chat (saving the current named session first), `/models`, `/model`, `/provider`, `/provider add`, `/system [prompt]` (`/system` shows it, `/system ""` clears it), `/file`, `/image`, `/json`, `/usage`, `/quota`, `/save`, `/load`, `/sessions`, `/rename`, `/delete`, `/max-history`, `/history`, `/clear`, `/help`. Prefix a message with `//` to send text beginning with `/`; arrow keys, Home/End, Delete and Ctrl/Alt word movement edit the current line, PageUp/PageDown no longer insert escape sequences, and bracketed paste is supported. Loaded sessions show a preview of their first and latest messages, and user input is framed by green horizontal rules.
 - **Named sessions**: `ai --session work` resumes automatically; sessions are stored `0600` in `~/.config/ai/sessions/`. History is bounded (default 50 messages) to keep long chats fast.
 - **File & image input**: `--file`/`/file` attaches a size-limited text file; `--image`/`/image` attaches PNG/JPEG/GIF/WebP images (repeatable) with inline base64 for Gemini, OpenAI and Anthropic.
 - **Markdown-aware terminal output**: replies render headings, emphasis, lists, quotes, links and code blocks with ANSI styling when stdout is a TTY; single-query replies are framed by green horizontal rules. Raw Markdown is preserved for pipes, `--json`, `--out`, `--raw`, and session history.
@@ -132,70 +132,58 @@ ai -q all                  # check every provider with a configured key
 ### Configuration
 
 ```bash
-ai --set api "AIza..." google
-ai --set api "sk-proj-..." openai
-ai --set model gemini-flash-lite-latest google
-ai --set provider google
-ai --set system "Be concise and clear."
+ai --set api <key> <provider>
+ai --set model <model> [provider]
+ai --set provider <name>
+ai --set system "Be concise."
 ai --set temp 0.5
 ai --set max-tokens 2048
 ai --set max-history 40
-ai --set endpoint "http://localhost:11434/v1" ollama
-ai --ua "MyAgent/2.0"      # User-Agent stored as "user_agent" in config.json
-
-# Persist concise defaults (short-answer system prompt, low temperature, small cap)
-ai --set system "Answer concisely and directly. No greetings, filler, or restating the question."
-ai --set temp 0.2
-ai --set max-tokens 512
-
-ai --list                  # keys are never printed
-ai --del api openai
-ai --del system
-ai --del endpoint ollama
+ai --set endpoint <url> <provider>
+ai --add-provider
+ai --list
+ai --del api <provider>
 ```
 
-Environment fallbacks: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`.
+Environment fallbacks: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, plus `<PROVIDER>_API_KEY` for custom providers.
 
-### Custom providers
+### Config and providers
 
-Any OpenAI-compatible endpoint can be added directly to `~/.config/ai/config.json` under `provider`. The first model listed becomes the provider's default; model-level `options` are merged into the request body.
+`~/.config/ai/config.json` is human-editable; only key values stay encrypted. Enter the API root in `base_url`—`/chat/completions` is appended automatically.
 
 ```json
 {
-  "provider": {
-    "koda": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "https://api.kado.so/v1"
-      },
-      "models": {
-        "koda_deepseek": {
-          "limit": {
-            "context": 131072,
-            "input": 64000,
-            "output": 32768
-          },
-          "options": {
-            "safety_identifier": "..."
-          }
-        }
-      }
+  "config_version": 2,
+  "default_provider": "google",
+  "temperature": 0.7,
+  "max_tokens": 4096,
+  "providers": {
+    "google": {
+      "api_key": "enc:v3:...",
+      "model": "gemini-flash-lite-latest"
+    },
+    "nvidia": {
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "api_key": "{env:NVIDIA_API_KEY}",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "max_output_tokens": 16384,
+      "headers": { "Accept": "text/event-stream" },
+      "options": { "seed": 0, "reasoning_effort": "low" }
     }
   }
 }
 ```
 
-Model `limit.context` and `limit.input` bound the prompt/history (estimated at roughly four bytes per token; older turns are dropped first), while `limit.output` becomes the default output-token cap. An explicit `--max-tokens` still takes precedence, and is clamped to the model's output limit.
+Provider fields: `api_key` (encrypted or `{env:VAR}`), `model`, `base_url`, `context_window`/`input_tokens`/`max_output_tokens`, `headers`, `options`, and an optional `models` map for multiple models. The first model is the default when `model` is omitted; `--max-tokens` overrides output limits.
 
-Then select it like any built-in:
+Add providers with `ai --add-provider` (or `/provider add`). The model is optional and can be set later:
 
 ```bash
-ai --set api <key> koda     # encrypt and store the key
-ai -p koda -m koda_deepseek "hello"
-ai --set provider koda
+ai -m <provider>
+ai --set model <model> <provider>
 ```
 
-Keys are resolved from the encrypted store first, then `options.apiKey` (supports `{env:VAR}`), then `KODA_API_KEY` (the provider name uppercased with `_API_KEY`). Custom providers may also be keyless. `options.headers` adds extra request headers. `ai -p`, `ai -m`, `ai --list` and `ai --doctor` include custom providers.
+Streaming is on by default; use `--no-stream` for a normal request. `--image` accepts local files only (png, jpg, gif, webp), not remote URLs. Keys resolve from config, then `<PROVIDER>_API_KEY` (e.g. `NVIDIA_API_KEY`). `ai --list` never prints keys. Legacy configs migrate automatically on the next save.
 
 ### Shell completion
 
@@ -234,6 +222,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 | `--timeout <sec>` | | Request timeout override |
 | `--completion <shell>` | | Print completion script |
 | `--list` | `-l` | Show configuration |
+| `--add-provider` | | Add an OpenAI-compatible provider interactively |
 | `--set` / `--del` | | Change configuration |
 | `--raw` | | Plain output: disable Markdown and ANSI colors |
 | `--no-color` | | Keep Markdown layout, disable ANSI colors |
@@ -245,7 +234,7 @@ ai --completion fish > ~/.config/fish/completions/ai.fish
 ## Testing
 
 ```bash
-make test        # 95 unit tests
+make test        # 112 unit tests
 ```
 
 Coverage includes SHA-256/HMAC/PBKDF2 known vectors, authenticated encryption and tamper detection, v1/v2 compatibility, strict JSON parsing (surrogates, duplicates, depth, numbers), CLI error handling and new flags, key caching, session persistence and trimming, image payload construction for all three provider families, provider usage/SSE decoding, key-in-header enforcement, secret redaction (including `--dry-run`), health checks, `-q all` decryption, and Markdown rendering, streaming, links, and ANSI sanitization.

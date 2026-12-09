@@ -184,7 +184,10 @@ bool ReplSession::check_and_update_provider() {
         return false;
     }
     provider_ = std::move(provider);
-    if (options_.model.empty()) options_.model = config_mgr_.get_default_model(current_provider_name_);
+    if (options_.model.empty()) {
+        std::string configured = config_mgr_.get_default_model(current_provider_name_);
+        if (configured != "default") options_.model = configured;
+    }
     apply_model_limits();
     return true;
 }
@@ -226,7 +229,22 @@ bool ReplSession::handle_command(const std::string& input) {
             std::cout << "  " << (m == options_.model ? term::colorize("* " + m + " (active)", term::Color::Green) : "- " + m) << "\n";
         }
     } else if (token == "/provider") {
-        if (!arg.empty()) {
+        if (arg == "add") {
+            auto added = QueryRunner::add_custom_provider_interactive(config_mgr_, http_client_);
+            if (added && ConfigManager::normalize_provider(config_mgr_.get_default_provider()) == *added) {
+                current_provider_name_ = *added;
+                options_.model.clear();
+                if (check_and_update_provider()) {
+                    if (options_.model.empty()) {
+                        term::print_info("Switched provider to: " + current_provider_name_ +
+                                         ". No model set; use /models then /model <name>.");
+                    } else {
+                        term::print_success("Switched provider to: " + current_provider_name_ +
+                                            " (model: " + options_.model + ")");
+                    }
+                }
+            }
+        } else if (!arg.empty()) {
             std::string target = ConfigManager::normalize_provider(arg);
             if (!QueryRunner::ensure_working_key(config_mgr_, http_client_, target)) return true;
             std::string old_provider = current_provider_name_;
@@ -239,7 +257,12 @@ bool ReplSession::handle_command(const std::string& input) {
                 check_and_update_provider();
                 return true;
             }
-            term::print_success("Switched provider to: " + current_provider_name_ + " (model: " + options_.model + ")");
+            if (options_.model.empty()) {
+                term::print_info("Switched provider to: " + current_provider_name_ +
+                                 ". No model set; use /models then /model <name>.");
+            } else {
+                term::print_success("Switched provider to: " + current_provider_name_ + " (model: " + options_.model + ")");
+            }
         } else {
             term::print_info("Current provider: " + current_provider_name_);
         }
@@ -367,10 +390,11 @@ bool ReplSession::handle_command(const std::string& input) {
     } else if (token == "/history") {
         term::print_info("Total messages in history: " + std::to_string(session_.size()));
     } else if (token == "/help") {
-        std::cout << "Commands: /help, /new [name], /clear, /models, /model <name>, /provider <name>, /system [prompt], "
+        std::cout << "Commands: /help, /new [name], /clear, /models, /model <name>, /provider <name>, /provider add, /system [prompt], "
                      "/file <path>, /image <path>, /json [on|off], /usage [on|off], /quota, "
                      "/save [name], /load [name], /sessions, /rename <name>, /delete <name>, "
                      "/max-history <n>, /history, quit\n"
+                     "/provider add runs an interactive wizard for an OpenAI-compatible provider.\n"
                      "/new starts a fresh chat (and saves the current named session first).\n"
                      "/system with no prompt shows it; /system \"\" clears it.\n"
                      "Prefix a message with // to send text starting with / (//command sends /command).\n";
@@ -382,6 +406,10 @@ bool ReplSession::handle_command(const std::string& input) {
 
 void ReplSession::send_turn(const std::string& user_input) {
     clear_stream_cancel();
+    if (options_.model.empty()) {
+        term::print_error("No model selected. List models with /models, then choose one with /model <name>.");
+        return;
+    }
     auto api_key_opt = config_mgr_.get_api_key(current_provider_name_);
     std::string api_key = api_key_opt.value_or("");
     if (api_key.empty() && current_provider_name_ != "ollama" && !config_mgr_.is_custom_provider(current_provider_name_)) {

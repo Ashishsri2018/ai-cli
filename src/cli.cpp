@@ -21,7 +21,7 @@ bool is_known_flag(const std::string& arg) {
         "-m", "--model", "--models", "--list-models", "-s", "--system", "-t",
         "--temperature", "--ua", "--user-agent", "-q", "--quota", "--balance", "-u", "--usage", "-c",
         "--chat", "--no-stream", "--raw", "--no-color", "--set", "--del",
-        "--file", "--image", "--out", "--session", "--timeout", "--max-tokens",
+        "--add-provider", "--file", "--image", "--out", "--session", "--timeout", "--max-tokens",
         "--json", "--dry-run", "--doctor", "--concise", "--completion", "--"
     };
     return std::find(flags.begin(), flags.end(), arg) != flags.end();
@@ -122,6 +122,7 @@ CliArgs CliParser::parse(int argc, char* argv[]) {
         if (arg == "-l" || arg == "--list") { args.mode = CliMode::ListConfig; return args; }
         if (arg == "--set") { parse_set_flag(argc, argv, i, args); return args; }
         if (arg == "--del") { parse_del_flag(argc, argv, i, args); return args; }
+        if (arg == "--add-provider") { args.mode = CliMode::AddProvider; return args; }
 
         if (arg == "--models" || arg == "--list-models" ||
             (arg == "models" && argc == 2)) {

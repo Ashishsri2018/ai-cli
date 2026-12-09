@@ -132,6 +132,11 @@ bool QueryRunner::run_single_query(ConfigManager& cm, IHttpClient& http_client, 
     }
 
     std::string model = args.model.empty() ? cm.get_default_model(prov_name) : args.model;
+    if (model.empty() || (args.model.empty() && model == "default")) {
+        term::print_error("No model configured for provider '" + prov_name + "'. List models with: ai -m " +
+                          prov_name + ", then set one with: ai --set model <model> " + prov_name);
+        return false;
+    }
     ModelLimits limits = provider->get_model_limits(model);
     std::string sys_prompt = args.has_system_prompt ? args.system_prompt : cm.get_system_prompt();
     double temp = args.has_temperature ? args.temperature : cm.get_temperature();

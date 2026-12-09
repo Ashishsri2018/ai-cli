@@ -20,6 +20,7 @@ enum class CliMode {
     SetTemperature,
     ShowUserAgent,
     SetUserAgent,
+    AddProvider,
     CheckQuota,
     Doctor,
     Completion,

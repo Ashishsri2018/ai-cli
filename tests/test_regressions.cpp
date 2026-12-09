@@ -637,6 +637,27 @@ AI_TEST(SetProviderKeepsDefaultWhenKeyNotProvided) {
     std::remove(path.c_str());
 }
 
+AI_TEST(QueryWithoutModelFailsClearly) {
+    std::string path = "/tmp/ai_test_no_model_query.json";
+    std::remove(path.c_str());
+    ConfigManager cm(path);
+    cm.set_custom_provider("nomodel", "https://api.nomodel.test/v1", "");
+    ASSERT_TRUE(cm.save());
+
+    RecordingHttpClient mock;
+    mock.response.success = true;
+    mock.response.status_code = 200;
+    mock.response.body = R"({"choices":[{"message":{"content":"ok"}}]})";
+
+    CliArgs args;
+    args.provider = "nomodel";
+    args.query = "hi";
+    args.stream = false;
+    bool ok = QueryRunner::run_single_query(cm, mock, args);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(mock.bodies.empty());
+}
+
 AI_TEST(CustomModelLimitsAppliedToQuery) {
     std::string path = "/tmp/ai_test_model_limits_runtime.json";
     std::remove(path.c_str());

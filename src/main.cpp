@@ -60,6 +60,10 @@ int main(int argc, char* argv[]) {
         }
         CurlHttpClient http_client(cm.get_user_agent());
 
+        if (args.mode == CliMode::AddProvider) {
+            return QueryRunner::add_custom_provider_interactive(cm, http_client).has_value() ? 0 : 1;
+        }
+
         if (args.mode == CliMode::ListConfig || args.mode == CliMode::SetConfig ||
             args.mode == CliMode::DelConfig || args.mode == CliMode::ShowSystemPrompt ||
             args.mode == CliMode::SetSystemPrompt || args.mode == CliMode::ShowTemperature ||

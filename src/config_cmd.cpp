@@ -4,12 +4,61 @@
 #include "ai/utils.hpp"
 #include <iostream>
 #include <cmath>
+#include <cctype>
 #include <sys/stat.h>
 #include <algorithm>
 
 namespace ai {
 
 namespace {
+
+bool valid_custom_provider_name(const std::string& name) {
+    if (name.empty()) return false;
+    for (char c : name) {
+        unsigned char value = static_cast<unsigned char>(c);
+        if (!std::isalnum(value) && c != '-' && c != '_' && c != '.') return false;
+    }
+    return true;
+}
+
+bool reserved_provider_name(const std::string& name) {
+    static const std::vector<std::string> builtins = {
+        "google", "openai", "anthropic", "groq", "deepseek", "ollama", "openrouter", "custom"
+    };
+    std::string normalized = ConfigManager::normalize_provider(name);
+    return std::find(builtins.begin(), builtins.end(), normalized) != builtins.end();
+}
+
+bool read_answer(std::istream& in, const std::string& prompt, std::string& out, bool secret = false) {
+    if (&in == &std::cin) {
+        if (!term::is_stdin_tty()) {
+            std::cout << prompt;
+            std::cout.flush();
+            return static_cast<bool>(std::getline(in, out));
+        }
+        return secret ? term::read_secret_line(prompt, out) : term::read_line(prompt, out);
+    }
+    std::cout << prompt;
+    std::cout.flush();
+    return static_cast<bool>(std::getline(in, out));
+}
+
+bool read_optional_limit(std::istream& in, const std::string& prompt, int& out, bool& cancelled) {
+    std::string text;
+    while (true) {
+        if (!read_answer(in, prompt, text)) {
+            cancelled = true;
+            return false;
+        }
+        text = utils::trim(text);
+        if (text.empty()) {
+            out = 0;
+            return true;
+        }
+        if (utils::parse_int(text, out, 1, 10000000)) return true;
+        term::print_error("Enter a whole number between 1 and 10000000, or leave blank.");
+    }
+}
 
 bool save_or_error(ConfigManager& cm) {
     if (cm.save()) return true;
@@ -29,49 +78,48 @@ void handle_list_config(const ConfigManager& cm) {
     std::cout << "Max Tokens      : " << term::colorize(std::to_string(cfg.max_tokens), term::Color::Cyan) << "\n";
     std::cout << "Max History     : " << term::colorize(std::to_string(cfg.max_history), term::Color::Cyan) << "\n";
 
-    std::cout << "\n" << term::colorize("Configured API Keys:", term::Color::Yellow) << "\n";
-    if (cfg.api_keys.empty()) std::cout << "  (none)\n";
-    for (const auto& [prov, key] : cfg.api_keys) {
-        std::cout << "  - " << prov << ": " << term::colorize(key.empty() ? "(invalid)" : "<encrypted>", term::Color::Dim) << "\n";
+    auto providers = cm.get_configured_providers();
+    std::cout << "\n" << term::colorize("Providers:", term::Color::Yellow) << "\n";
+    if (providers.empty()) {
+        std::cout << "  (none configured; add one with "
+                  << term::colorize("ai --add-provider", term::Color::Cyan) << ")\n";
     }
+    for (const auto& name : providers) {
+        bool is_default = name == cfg.default_provider;
+        bool is_custom = cm.is_custom_provider(name);
+        std::string line = is_default ? "* " : "- ";
+        line += name;
+        if (is_custom) line += " (custom)";
+        std::string model = cm.get_default_model(name);
+        if (!model.empty() && model != "default") line += ", model=" + model;
+        auto endpoint = cm.get_custom_endpoint(name);
+        if (!endpoint) endpoint = cm.get_custom_provider_base_url(name);
+        if (endpoint && !endpoint->empty()) line += ", base_url=" + utils::redact_secrets(*endpoint);
+        auto key_it = cfg.api_keys.find(name);
+        bool has_key = key_it != cfg.api_keys.end() && !key_it->second.empty();
+        line += has_key ? ", key=<encrypted>" : ", key=(none)";
+        if (is_default) line += " (default)";
+        std::cout << term::colorize(line, is_default ? term::Color::Green : term::Color::Default) << "\n";
 
-    std::cout << "\n" << term::colorize("Default Models:", term::Color::Yellow) << "\n";
-    for (const auto& [prov, model] : cfg.default_models) {
-        std::cout << "  - " << prov << ": " << model << "\n";
-    }
-
-    if (!cfg.custom_endpoints.empty()) {
-        std::cout << "\n" << term::colorize("Custom Endpoints:", term::Color::Yellow) << "\n";
-        for (const auto& [prov, url] : cfg.custom_endpoints) {
-            std::cout << "  - " << prov << ": " << utils::redact_secrets(url) << "\n";
+        auto model_limits = cm.get_custom_provider_model_limits(name);
+        for (const auto& [model_name, limits] : model_limits) {
+            if (limits.empty()) continue;
+            std::cout << "      limits[" << model_name << "]:";
+            bool first = true;
+            auto add_limit = [&](const char* label, int value) {
+                if (value <= 0) return;
+                std::cout << (first ? " " : ", ") << label << "=" << value;
+                first = false;
+            };
+            add_limit("context", limits.context);
+            add_limit("input", limits.input);
+            add_limit("output", limits.output);
+            std::cout << "\n";
         }
     }
-
-    auto custom_providers = cm.get_custom_provider_names();
-    if (!custom_providers.empty()) {
-        std::cout << "\n" << term::colorize("Custom Providers:", term::Color::Yellow) << "\n";
-        for (const auto& name : custom_providers) {
-            auto base_url = cm.get_custom_provider_base_url(name);
-            std::cout << "  - " << name << ": "
-                      << (base_url ? utils::redact_secrets(*base_url) : "(no baseURL)") << "\n";
-            auto model_limits = cm.get_custom_provider_model_limits(name);
-            for (const auto& entry : model_limits) {
-                std::cout << "      model: " << entry.first;
-                const ModelLimits& limits = entry.second;
-                if (!limits.empty()) {
-                    std::cout << " (";
-                    if (limits.context > 0) std::cout << "context=" << limits.context;
-                    if (limits.input > 0) std::cout << (limits.context > 0 ? ", " : "") << "input=" << limits.input;
-                    if (limits.output > 0) {
-                        std::cout << (limits.context > 0 || limits.input > 0 ? ", " : "")
-                                  << "output=" << limits.output;
-                    }
-                    std::cout << ")";
-                }
-                std::cout << "\n";
-            }
-        }
-    }
+    std::cout << "\n" << term::colorize("Edit providers in config.json; keys stay encrypted. "
+                                        "Environment variables are still used when no key is stored.",
+                                        term::Color::Dim) << "\n";
 }
 
 bool handle_set_config(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client) {
@@ -163,8 +211,16 @@ bool handle_del_config(ConfigManager& cm, const CliArgs& args) {
         cm.set_custom_endpoint(args.config_args[0], "");
         if (!save_or_error(cm)) return false;
         term::print_success("Cleared custom endpoint for '" + args.config_args[0] + "'");
+    } else if (sub == "provider" && !args.config_args.empty()) {
+        std::string prov = ConfigManager::normalize_provider(args.config_args[0]);
+        if (!cm.delete_custom_provider(prov)) {
+            term::print_error("No custom provider named '" + prov + "'");
+            return false;
+        }
+        if (!save_or_error(cm)) return false;
+        term::print_success("Deleted custom provider '" + prov + "'");
     } else {
-        term::print_error("Usage: ai --del api <provider> | ai --del system | ai --del endpoint <provider>");
+        term::print_error("Usage: ai --del api <provider> | ai --del system | ai --del endpoint <provider> | ai --del provider <name>");
         return false;
     }
     return true;
@@ -228,6 +284,153 @@ bool QueryRunner::ensure_working_key(ConfigManager& cm, IHttpClient& http_client
     }
     term::print_success("Saved and verified API key for '" + prov + "'.");
     return true;
+}
+
+std::optional<std::string> QueryRunner::add_custom_provider_interactive(
+    ConfigManager& cm, IHttpClient& /*http_client*/, std::istream& in) {
+    if (!cm.load_ok()) {
+        term::print_error("Configuration is invalid; fix or remove " +
+                          utils::get_config_file_path() + " first.");
+        return std::nullopt;
+    }
+
+    auto cancel = []() -> std::optional<std::string> {
+        term::print_info("Cancelled; no changes saved.");
+        return std::nullopt;
+    };
+
+    std::cout << "\n" << term::colorize("Add OpenAI-compatible provider", term::Color::Bold) << "\n"
+              << term::colorize("Press Ctrl-D at any prompt to cancel.", term::Color::Dim) << "\n";
+
+    std::string name;
+    while (true) {
+        std::string raw;
+        if (!read_answer(in, term::colorize("Provider name: ", term::Color::Cyan), raw)) return cancel();
+        name = utils::to_lower(utils::trim(raw));
+        if (name.empty()) {
+            term::print_error("Provider name is required.");
+            continue;
+        }
+        if (!valid_custom_provider_name(name)) {
+            term::print_error("Use only letters, digits, '.', '-' and '_'.");
+            continue;
+        }
+        if (reserved_provider_name(name)) {
+            term::print_error("'" + name + "' is a built-in provider name; choose another.");
+            continue;
+        }
+        if (cm.is_custom_provider(name)) {
+            std::string answer;
+            if (!read_answer(in, term::colorize("Provider '" + name + "' already exists. Overwrite? [y/N]: ",
+                                                term::Color::Cyan), answer)) {
+                return cancel();
+            }
+            std::string lower = utils::to_lower(utils::trim(answer));
+            if (lower != "y" && lower != "yes") {
+                term::print_info("Provider unchanged.");
+                return std::nullopt;
+            }
+        }
+        break;
+    }
+
+    std::string base_url;
+    while (true) {
+        if (!read_answer(in, term::colorize("Base URL (e.g. https://api.example.com/v1): ",
+                                            term::Color::Cyan), base_url)) {
+            return cancel();
+        }
+        base_url = utils::trim(base_url);
+        if (base_url.empty()) {
+            term::print_error("Base URL is required.");
+        } else if (!utils::starts_with(base_url, "http://") && !utils::starts_with(base_url, "https://")) {
+            term::print_error("Base URL must start with http:// or https://.");
+        } else if (base_url.find_first_of(" \t\r\n") != std::string::npos) {
+            term::print_error("Base URL cannot contain whitespace.");
+        } else {
+            break;
+        }
+    }
+
+    auto stored_key = cm.get_api_key(name);
+    bool keep_existing = stored_key && !stored_key->empty();
+    std::string api_key;
+    std::string key_prompt = keep_existing ? "API key (blank keeps the stored key): "
+                                           : "API key (optional; blank for keyless): ";
+    if (!read_answer(in, term::colorize(key_prompt, term::Color::Cyan), api_key, true)) return cancel();
+    api_key = utils::trim(api_key);
+
+    std::string model;
+    while (true) {
+        if (!read_answer(in, term::colorize("Default model (optional, blank to set later): ",
+                                            term::Color::Cyan), model)) {
+            return cancel();
+        }
+        model = utils::trim(model);
+        if (model.find_first_of(" \t\r\n") != std::string::npos) {
+            term::print_error("Model name cannot contain whitespace.");
+        } else {
+            break;
+        }
+    }
+
+    int context = 0;
+    int output = 0;
+    bool cancelled = false;
+    if (!model.empty()) {
+        if (!read_optional_limit(in, term::colorize("Context window in tokens (optional, blank to skip): ",
+                                                    term::Color::Cyan), context, cancelled)) {
+            return cancel();
+        }
+        if (!read_optional_limit(in, term::colorize("Max output tokens (optional, blank to skip): ",
+                                                    term::Color::Cyan), output, cancelled)) {
+            return cancel();
+        }
+    }
+
+    std::string default_answer;
+    if (!read_answer(in, term::colorize("Set '" + name + "' as the default provider? [y/N]: ",
+                                        term::Color::Cyan), default_answer)) {
+        return cancel();
+    }
+    std::string default_lower = utils::to_lower(utils::trim(default_answer));
+    bool make_default = default_lower == "y" || default_lower == "yes";
+
+    std::cout << "\n" << term::colorize("Provider summary", term::Color::Bold) << "\n"
+              << "  Name        : " << name << "\n"
+              << "  Base URL    : " << utils::redact_secrets(base_url) << "\n"
+              << "  API key     : " << (api_key.empty()
+                    ? (keep_existing ? "keep stored key" : "none (keyless)")
+                    : "provided (will be encrypted)") << "\n"
+              << "  Model       : " << (model.empty() ? "(not set)" : model) << "\n"
+              << "  Context     : " << (context > 0 ? std::to_string(context) : std::string("(not set)")) << "\n"
+              << "  Max output  : " << (output > 0 ? std::to_string(output) : std::string("(not set)")) << "\n"
+              << "  Default     : " << (make_default ? "yes" : "no") << "\n";
+
+    ModelLimits limits;
+    limits.context = context;
+    limits.output = output;
+    cm.set_custom_provider(name, base_url, model, limits);
+    if (!api_key.empty()) cm.set_api_key(name, api_key);
+    if (make_default) cm.set_default_provider(name);
+
+    if (!cm.save()) {
+        term::print_error("Could not write configuration ('" + utils::get_config_file_path() +
+                          "'). Changes were not saved.");
+        return std::nullopt;
+    }
+
+    term::print_success("Saved custom provider '" + name + "'.");
+    if (model.empty()) {
+        std::cout << "  " << term::colorize("No model set yet. ", term::Color::Dim)
+                  << "List models with: ai -m " << name << "\n"
+                  << "  " << term::colorize("Then set one:   ", term::Color::Dim)
+                  << "ai --set model <model> " << name << "\n";
+    } else {
+        std::cout << "  " << term::colorize("Use it: ", term::Color::Dim)
+                  << "ai -p " << name << " -m " << model << " \"hello\"" << "\n";
+    }
+    return name;
 }
 
 bool QueryRunner::handle_config_command(ConfigManager& cm, const CliArgs& args, IHttpClient& http_client) {

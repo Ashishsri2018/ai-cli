@@ -46,7 +46,11 @@ public:
     std::optional<std::string> get_custom_endpoint(const std::string& provider) const;
 
     bool is_custom_provider(const std::string& provider) const;
+    void set_custom_provider(const std::string& provider, const std::string& base_url,
+                             const std::string& default_model, const ModelLimits& limits = {});
+    bool delete_custom_provider(const std::string& provider);
     std::vector<std::string> get_custom_provider_names() const;
+    std::vector<std::string> get_configured_providers() const;
     std::optional<std::string> get_custom_provider_base_url(const std::string& provider) const;
     std::string get_custom_provider_default_model(const std::string& provider) const;
     std::map<std::string, Json> get_custom_provider_model_options(const std::string& provider) const;

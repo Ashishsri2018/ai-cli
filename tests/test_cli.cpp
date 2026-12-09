@@ -167,3 +167,11 @@ AI_TEST(CliMarkdownAndColorFlags) {
     ASSERT_TRUE(defaults.markdown);
     ASSERT_TRUE(defaults.color);
 }
+
+AI_TEST(CliParserAddProvider) {
+    const char* argv[] = {"ai", "--add-provider"};
+    int argc = sizeof(argv) / sizeof(argv[0]);
+
+    CliArgs args = CliParser::parse(argc, const_cast<char**>(argv));
+    ASSERT_EQ(static_cast<int>(args.mode), static_cast<int>(CliMode::AddProvider));
+}

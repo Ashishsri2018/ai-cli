@@ -638,8 +638,9 @@ void print_help() {
               << colorize("ACCOUNT:", Color::Yellow) << "\n"
               << "  -q, --quota [provider]   Check quota/balance ('all' checks every provider)\n"
               << "  -l, --list               Show configuration (keys are never printed)\n"
+              << "  --add-provider           Add an OpenAI-compatible provider interactively\n"
               << "  --set <field> ...        Set api/model/provider/system/temp/endpoint\n"
-              << "  --del <field> ...        Delete api/system/endpoint setting\n\n"
+              << "  --del <field> ...        Delete api/system/endpoint/provider setting\n\n"
               << colorize("OTHER:", Color::Yellow) << "\n"
               << "  -c, --chat               Force interactive chat\n"
               << "  --raw                    Plain output (no Markdown, no ANSI colors)\n"
@@ -661,7 +662,7 @@ void print_completion(const std::string& shell) {
     const std::string flags = "-p --provider -m --model -s --system -t --temperature --ua --user-agent -u --usage "
                               "-q --quota --balance -c --chat --no-stream --raw --no-color "
                               "--file --image --out --session --timeout --max-tokens --json --dry-run --doctor --concise "
-                              "--completion --set --del --list --help --version";
+                              "--completion --set --del --add-provider --list --help --version";
     if (shell == "bash") {
         std::cout << "_ai_completion() {\n"
                   << "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
